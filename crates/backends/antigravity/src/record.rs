@@ -512,7 +512,13 @@ impl Inner {
             .await
     }
 
-    pub(crate) async fn fact_intent(&self, turn: &str, call_id: &str, tool: &str) -> Result<()> {
+    pub(crate) async fn fact_intent(
+        &self,
+        turn: &str,
+        call_id: &str,
+        tool: &str,
+        allow_intended: bool,
+    ) -> Result<()> {
         let cell = self.config.nano.is_cell(tool);
         let Some(facts) = &self.config.facts else {
             return Ok(());
@@ -523,7 +529,7 @@ impl Inner {
             .await?;
         let block = match open {
             Some((block, false)) => block,
-            Some((_, true)) if facts.proves_undispatched() => return Ok(()),
+            Some((_, true)) if allow_intended || facts.proves_undispatched() => return Ok(()),
             Some((_, true)) | None => {
                 return Err(policy(
                     "the antigravity fact log holds no open call for a tool about to run",

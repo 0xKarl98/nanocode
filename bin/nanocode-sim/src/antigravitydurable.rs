@@ -17,6 +17,7 @@ mod retry;
 mod steers;
 mod streak;
 mod subscription;
+mod unsent_cell;
 mod user_rules;
 mod workspace;
 
@@ -140,10 +141,13 @@ pub enum AntigravityMutation {
     WebSearchUsesAgent,
     ReadImageDropped,
     ReadImageStructuredDropped,
+    UnsentCellMoved,
+    UnsentCellAnyOutcome,
+    CompositeRecoverShortCircuitsUnsent,
 }
 
 impl AntigravityMutation {
-    const ALL: [Self; 67] = [
+    const ALL: [Self; 70] = [
         Self::None,
         Self::MovedForgetsResults,
         Self::ReplayReruns,
@@ -211,6 +215,9 @@ impl AntigravityMutation {
         Self::WebSearchUsesAgent,
         Self::ReadImageDropped,
         Self::ReadImageStructuredDropped,
+        Self::UnsentCellMoved,
+        Self::UnsentCellAnyOutcome,
+        Self::CompositeRecoverShortCircuitsUnsent,
     ];
 
     pub fn parse(name: &str) -> Option<Self> {
@@ -288,6 +295,11 @@ impl AntigravityMutation {
             Self::WebSearchUsesAgent => "antigravity_web_search_uses_agent",
             Self::ReadImageDropped => "antigravity_read_image_dropped",
             Self::ReadImageStructuredDropped => "antigravity_read_image_structured_dropped",
+            Self::UnsentCellMoved => "antigravity_unsent_cell_moved",
+            Self::UnsentCellAnyOutcome => "antigravity_unsent_cell_any_outcome",
+            Self::CompositeRecoverShortCircuitsUnsent => {
+                "antigravity_composite_recover_short_circuits_unsent"
+            }
         }
     }
 
@@ -341,7 +353,10 @@ impl AntigravityMutation {
             Self::UserRulesDedupeDropped => Production::UserRulesDedupeDropped,
             Self::ReadImageDropped => Production::ReadImageDropped,
             Self::ReadImageStructuredDropped => Production::ReadImageStructuredDropped,
-            Self::RoutedSessionIdDropped
+            Self::UnsentCellMoved => Production::UnsentCellMoved,
+            Self::UnsentCellAnyOutcome => Production::UnsentCellAnyOutcome,
+            Self::CompositeRecoverShortCircuitsUnsent
+            | Self::RoutedSessionIdDropped
             | Self::NeonAliasUnresolved
             | Self::RetryHintKept
             | Self::ModelRetriesKeepsStale
@@ -375,6 +390,15 @@ impl AntigravityMutation {
             Self::RedispatchOnResume => nanocode_gates::sim::Mutation::RedispatchOnResume,
             Self::RecoverSkipped => nanocode_gates::sim::Mutation::RecoverSkipped,
             _ => nanocode_gates::sim::Mutation::None,
+        }
+    }
+
+    const fn code_mode(self) -> nanocode_code_mode::sim::Mutation {
+        match self {
+            Self::CompositeRecoverShortCircuitsUnsent => {
+                nanocode_code_mode::sim::Mutation::RecoverShortCircuitsUnsent
+            }
+            _ => nanocode_code_mode::sim::Mutation::None,
         }
     }
 
@@ -470,7 +494,10 @@ impl AntigravityMutation {
             | Self::UserRulesDedupeDropped
             | Self::WebSearchUsesAgent
             | Self::ReadImageDropped
-            | Self::ReadImageStructuredDropped => Types::None,
+            | Self::ReadImageStructuredDropped
+            | Self::UnsentCellMoved
+            | Self::UnsentCellAnyOutcome
+            | Self::CompositeRecoverShortCircuitsUnsent => Types::None,
         }
     }
 
@@ -1485,6 +1512,7 @@ fn simulate(seed: u64, mutation: AntigravityMutation) -> Outcome {
     nanocode_backend_antigravity_tools::sim::mutate(mutation.tools());
     nanocode_gates::sim::mutate(mutation.gates());
     nanocode::router_sim::mutate(mutation.router());
+    nanocode_code_mode::sim::mutate(mutation.code_mode());
     let mut rng = Rng::derive(seed, "antigravity_durable cases");
     let mut stats = AntigravityStats {
         seeds: 1,
@@ -1639,6 +1667,13 @@ fn simulate(seed: u64, mutation: AntigravityMutation) -> Outcome {
     stats.model_calls += calls;
     digest = fnv(digest, &calls.to_le_bytes());
     wrong.extend(errors);
+    let (calls, errors) = unsent_cell::simulate(seed);
+    stats.cases += 15;
+    stats.epochs += 30;
+    stats.crashes += 15;
+    stats.model_calls += calls;
+    digest = fnv(digest, &calls.to_le_bytes());
+    wrong.extend(errors);
     wrong.extend(check_pricing());
     wrong.extend(subscription::simulate(seed));
     wrong.extend(providers::simulate(
@@ -1653,6 +1688,8 @@ fn simulate(seed: u64, mutation: AntigravityMutation) -> Outcome {
     nanocode_types_core::sim::mutate(nanocode_types_core::sim::Mutation::None);
     nanocode_backend_antigravity_tools::sim::mutate(ToolsMutation::None);
     nanocode_gates::sim::mutate(nanocode_gates::sim::Mutation::None);
+    nanocode::router_sim::mutate(nanocode::router_sim::Mutation::None);
+    nanocode_code_mode::sim::mutate(nanocode_code_mode::sim::Mutation::None);
     Outcome {
         digest,
         stats,
