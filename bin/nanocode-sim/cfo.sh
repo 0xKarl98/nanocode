@@ -452,6 +452,8 @@ default_table='
 1 canary_antigravity_user_rules_dedupe_dropped canary:8 --scenario antigravity_durable --mutation antigravity_user_rules_dedupe_dropped
 1 canary_antigravity_read_image_dropped canary:8 --scenario antigravity_durable --mutation antigravity_read_image_dropped
 1 canary_antigravity_read_image_structured_dropped canary:8 --scenario antigravity_durable --mutation antigravity_read_image_structured_dropped
+1 canary_antigravity_tool_result_parts_dropped canary:8 --scenario antigravity_durable --mutation antigravity_tool_result_parts_dropped
+1 canary_antigravity_tool_result_base64_kept canary:8 --scenario antigravity_durable --mutation antigravity_tool_result_base64_kept
 4 antigravity_durable_gatelog pass --scenario antigravity_durable --policy gatelog
 2 antigravity_durable_gatelog_twice pass --scenario antigravity_durable --policy gatelog --twice
 4 inbox_stress pass --scenario inbox_stress

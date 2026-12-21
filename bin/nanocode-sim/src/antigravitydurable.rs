@@ -140,10 +140,12 @@ pub enum AntigravityMutation {
     WebSearchUsesAgent,
     ReadImageDropped,
     ReadImageStructuredDropped,
+    ToolResultPartsDropped,
+    ToolResultBase64Kept,
 }
 
 impl AntigravityMutation {
-    const ALL: [Self; 67] = [
+    const ALL: [Self; 69] = [
         Self::None,
         Self::MovedForgetsResults,
         Self::ReplayReruns,
@@ -211,6 +213,8 @@ impl AntigravityMutation {
         Self::WebSearchUsesAgent,
         Self::ReadImageDropped,
         Self::ReadImageStructuredDropped,
+        Self::ToolResultPartsDropped,
+        Self::ToolResultBase64Kept,
     ];
 
     pub fn parse(name: &str) -> Option<Self> {
@@ -288,6 +292,8 @@ impl AntigravityMutation {
             Self::WebSearchUsesAgent => "antigravity_web_search_uses_agent",
             Self::ReadImageDropped => "antigravity_read_image_dropped",
             Self::ReadImageStructuredDropped => "antigravity_read_image_structured_dropped",
+            Self::ToolResultPartsDropped => "antigravity_tool_result_parts_dropped",
+            Self::ToolResultBase64Kept => "antigravity_tool_result_base64_kept",
         }
     }
 
@@ -341,6 +347,8 @@ impl AntigravityMutation {
             Self::UserRulesDedupeDropped => Production::UserRulesDedupeDropped,
             Self::ReadImageDropped => Production::ReadImageDropped,
             Self::ReadImageStructuredDropped => Production::ReadImageStructuredDropped,
+            Self::ToolResultPartsDropped => Production::ToolResultPartsDropped,
+            Self::ToolResultBase64Kept => Production::ToolResultBase64Kept,
             Self::RoutedSessionIdDropped
             | Self::NeonAliasUnresolved
             | Self::RetryHintKept
@@ -470,7 +478,9 @@ impl AntigravityMutation {
             | Self::UserRulesDedupeDropped
             | Self::WebSearchUsesAgent
             | Self::ReadImageDropped
-            | Self::ReadImageStructuredDropped => Types::None,
+            | Self::ReadImageStructuredDropped
+            | Self::ToolResultPartsDropped
+            | Self::ToolResultBase64Kept => Types::None,
         }
     }
 
@@ -1634,7 +1644,7 @@ fn simulate(seed: u64, mutation: AntigravityMutation) -> Outcome {
     stats.epochs += 1;
     wrong.extend(environment::simulate(seed));
     let (calls, errors) = read_image::simulate(seed);
-    stats.cases += 2;
+    stats.cases += 3;
     stats.epochs += 1;
     stats.model_calls += calls;
     digest = fnv(digest, &calls.to_le_bytes());

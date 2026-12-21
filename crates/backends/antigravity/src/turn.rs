@@ -1590,7 +1590,12 @@ impl Inner {
                 None,
             )
             .await?;
-            let mut event = json!({"call_id": call_id, "tool": call.name, "result": ran.body, "status": if ran.key == "error" { "failed" } else { "completed" }});
+            let mut event = json!({
+                "call_id": call_id,
+                "tool": call.name,
+                "result": crate::record::event_result(&ran.body, &ran.parts),
+                "status": if ran.key == "error" { "failed" } else { "completed" },
+            });
             if ran.truncated
                 && let Some(object) = event.as_object_mut()
             {
