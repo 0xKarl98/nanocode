@@ -144,7 +144,7 @@ pub(super) fn call_tool<'a>(
         } else {
             handler(input, invocation).await
         };
-        let (mut content, mut is_error, metadata, structured_result) = match outcome {
+        let (mut content, mut is_error, mut metadata, structured_result) = match outcome {
             Ok(reply) => (
                 reply.content,
                 reply.is_error,
@@ -183,6 +183,23 @@ pub(super) fn call_tool<'a>(
         let structured_result = structured_result.filter(|value| {
             !matches!((&content, value), (ToolResultContent::Text(text), Value::String(value)) if text == value)
         });
+        if matches!(name, "exec" | "wait")
+            && let Some(calls) = metadata
+                .as_mut()
+                .and_then(|value| value.pointer_mut("/_nanocode_code/calls"))
+                .and_then(Value::as_array_mut)
+        {
+            for call in calls.iter_mut().filter_map(Value::as_object_mut) {
+                if let Some(text) = call.get("output").and_then(Value::as_str)
+                    && let Some(result) = call.get("structured_result")
+                    && result.is_object()
+                    && text == result.to_string()
+                {
+                    call.remove("output");
+                    call.insert("output_from_structured".into(), Value::Bool(true));
+                }
+            }
+        }
         state
             .fact_result(
                 id,
