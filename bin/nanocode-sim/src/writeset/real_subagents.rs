@@ -3778,7 +3778,9 @@ fn live_scenario(run: &mut Run, plan: &Plan, family: Family) -> Result<(), Strin
             live_run(plan, &memory, crash, &before, family),
         )
     });
-    if matches!(crashed, (Ended::Finished, Some(Ok(_)))) {
+    if let (Ended::Finished, Some(Ok(ran))) = &crashed
+        && !ran.gates.dead.load(Ordering::Acquire)
+    {
         return Err(format!(
             "the live run never crashed at gate append {at} of {total}"
         ));
