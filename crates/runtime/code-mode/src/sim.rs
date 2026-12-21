@@ -21,6 +21,20 @@ pub enum Mutation {
     ForceRemote10sYield,
     ExecDescPlatformDrift,
     ReplayWallTimeResets,
+    UnrecordedCallRuns,
+    FailedSaveForgets,
+    OverflowForgets,
+    UnmarkedSkipsMarker,
+    AbandonForgetsJournal,
+    DroppedReplayable,
+    DroppedKept,
+    WriteOnlySinkClaimsEmpty,
+    DroppedFoldsSuffix,
+    StoppedSaveAllowsCall,
+    CancelReusesCellId,
+    BeginTurnDrainsLate,
+    FinishedAdvancesReturned,
+    ConcurrentLoadSkipsWait,
 }
 
 static MUTATION: AtomicU8 = AtomicU8::new(Mutation::None as u8);

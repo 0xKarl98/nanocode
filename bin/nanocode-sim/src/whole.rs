@@ -1,3 +1,4 @@
+mod dropped;
 mod ownership;
 
 use std::{
@@ -141,10 +142,15 @@ pub enum JournalMutation {
     None,
     SubagentJournalKeepsRevision,
     CellJournalKeepsHead,
+    DroppedMarkerOrdered,
 }
 
 impl JournalMutation {
-    const ALL: [Self; 2] = [Self::SubagentJournalKeepsRevision, Self::CellJournalKeepsHead];
+    const ALL: [Self; 3] = [
+        Self::SubagentJournalKeepsRevision,
+        Self::CellJournalKeepsHead,
+        Self::DroppedMarkerOrdered,
+    ];
 
     pub fn parse(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|mutation| mutation.name() == name)
@@ -155,6 +161,7 @@ impl JournalMutation {
             Self::None => "none",
             Self::SubagentJournalKeepsRevision => "subagent_journal_keeps_revision",
             Self::CellJournalKeepsHead => "cell_journal_keeps_head",
+            Self::DroppedMarkerOrdered => "dropped_marker_ordered",
         }
     }
 
@@ -169,6 +176,7 @@ impl JournalMutation {
                 nanocode_durability::sim::Mutation::SubagentJournalKeepsRevision
             }
             Self::CellJournalKeepsHead => nanocode_durability::sim::Mutation::CellJournalKeepsHead,
+            Self::DroppedMarkerOrdered => nanocode_durability::sim::Mutation::DroppedMarkerOrdered,
         }
     }
 }
@@ -1191,22 +1199,11 @@ async fn verify(
     Ok(())
 }
 
-async fn epoch(
+async fn root_model(
     durable: &Durable,
-    shape: &Shape,
-    epoch: u64,
     wire: &Wire,
     world: &Arc<World>,
-    client: &Client,
-    remote: Option<&Remote>,
-) -> Result<Option<Listing>, String> {
-    world.trace(&format!("epoch {epoch}"));
-    ownership::check()
-        .await
-        .map_err(|error| format!("ownership: {error}"))?;
-    nanocode::claude::durability::forget_templates();
-    let (store, parts) = durable.session_store().await?;
-    let children = remote.map(|remote| remote.children(epoch, world));
+) -> Result<(ClaudeClient, Arc<nanocode_sync::Atom<bool>>), String> {
     let pending = Arc::new(nanocode_sync::Atom::new(false));
     let model = claude(wire)?.with_root_region(
         session_of(0),
@@ -1230,6 +1227,27 @@ async fn epoch(
         pending.set(true);
         world.trace("prefetched the mapped root request");
     }
+    Ok((model, pending))
+}
+
+async fn epoch(
+    durable: &Durable,
+    shape: &Shape,
+    epoch: u64,
+    wire: &Wire,
+    world: &Arc<World>,
+    client: &Client,
+    remote: Option<&Remote>,
+) -> Result<Option<Listing>, String> {
+    world.trace(&format!("epoch {epoch}"));
+    ownership::check()
+        .await
+        .map_err(|error| format!("ownership: {error}"))?;
+    dropped::check().await?;
+    nanocode::claude::durability::forget_templates();
+    let (store, parts) = durable.session_store().await?;
+    let children = remote.map(|remote| remote.children(epoch, world));
+    let (model, pending) = root_model(durable, wire, world).await?;
     let runtime = runtime(
         store.clone(),
         parts.as_ref(),
