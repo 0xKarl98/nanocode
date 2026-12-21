@@ -184,6 +184,8 @@ default_table='
 1 runtime_sql_remote_cancel_unsent pass:16 --scenario runtime --store sql --children remote --child-cancel-unsent-once
 1 canary_child_cancel_unretried canary:16:16 --scenario runtime --store sql --children remote --child-cancel-unsent-once --mutation child-cancel-unretried
 4 runtime_log_remote pass --scenario runtime --store log --children remote
+1 runtime_log_remote_usage pass --scenario runtime --store log --children remote --calm --seed 5
+1 canary_child_usage_dropped canary:16 --scenario runtime --store log --children remote --calm --mutation child-usage-dropped
 1 canary_child_tree_unreopened canary:100 --scenario runtime --store log --children remote --mutation child-tree-unreopened
 1 canary_child_remote_calls_unlogged canary:100 --scenario runtime --store log --children remote --mutation child-remote-calls-unlogged
 1 canary_child_remote_calls_unread canary:100 --scenario runtime --store log --children remote --mutation child-remote-calls-unread

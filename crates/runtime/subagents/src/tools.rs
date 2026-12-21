@@ -8,7 +8,7 @@ use super::{
     policy::{SpawnParent, SpawnPolicy, SpawnPolicyError, SpawnProvider},
     runtime::{
         AgentDirectoryEntry, AgentSummary, OutputContract, Registry, SubmissionOutcome,
-        forward_events,
+        UnstartedState, forward_events,
     },
 };
 use crate::runtime::{RegistryFuture, WaitCall};
@@ -928,7 +928,7 @@ pub(crate) async fn reopened_facts(
         Reopen::Moved(moved) => Some(moved),
         Reopen::List | Reopen::All => None,
     };
-    let tree = crate::facts::rebuild_for(
+    let (tree, mut usage) = crate::facts::rebuild_for(
         &*host.logs,
         &*host.calls,
         host.probe.as_deref(),
@@ -1015,8 +1015,11 @@ pub(crate) async fn reopened_facts(
                     session: child.of.parent.clone(),
                     call: child.nested.clone().unwrap_or_else(|| child.of.call.clone()),
                 }),
-                unstarted,
-                resume,
+                UnstartedState {
+                    runtime: unstarted,
+                    start: resume,
+                    usage: usage.remove(&child.state).unwrap_or_default(),
+                },
             )
             .await?;
         registry.send(root_session_id, AgentUpdate::Added(descriptor));
@@ -1476,8 +1479,11 @@ async fn enqueue_child(
                 session: session_id.to_owned(),
                 call: call_id.to_owned(),
             }),
-            super::durable::Unstarted::of(&options),
-            true,
+            UnstartedState {
+                runtime: super::durable::Unstarted::of(&options),
+                start: true,
+                usage: Default::default(),
+            },
         )
         .await?;
     registry.send(
