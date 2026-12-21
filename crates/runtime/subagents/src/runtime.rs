@@ -3951,11 +3951,9 @@ impl Registry {
         else {
             return;
         };
-        if !self.facts_is_remote(&session_id) {
-            return;
-        }
+        let local = !self.facts_is_remote(&session_id);
         if let Err(error) =
-            crate::facts::record_settled(&*host.logs, &session_id, revision, &status).await
+            crate::facts::record_settled(&*host.logs, &session_id, revision, &status, local).await
         {
             nanocode_trace::warn!(%error, %root_session_id, "could not record a settled subagent's status");
         }

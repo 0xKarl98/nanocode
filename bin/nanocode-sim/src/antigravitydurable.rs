@@ -130,6 +130,7 @@ pub enum AntigravityMutation {
     OverflowCompactionSkipped,
     CompactionOverflowNotRecovered,
     CodeModeReminded,
+    LocalSettlementUnlogged,
     CancelAdmissionSkipsAttempt,
     RetryHintKept,
     ModelRetriesKeepsStale,
@@ -143,7 +144,7 @@ pub enum AntigravityMutation {
 }
 
 impl AntigravityMutation {
-    const ALL: [Self; 67] = [
+    const ALL: [Self; 68] = [
         Self::None,
         Self::MovedForgetsResults,
         Self::ReplayReruns,
@@ -201,6 +202,7 @@ impl AntigravityMutation {
         Self::OverflowCompactionSkipped,
         Self::CompactionOverflowNotRecovered,
         Self::CodeModeReminded,
+        Self::LocalSettlementUnlogged,
         Self::CancelAdmissionSkipsAttempt,
         Self::RetryHintKept,
         Self::ModelRetriesKeepsStale,
@@ -278,6 +280,7 @@ impl AntigravityMutation {
             Self::OverflowCompactionSkipped => "antigravity_overflow_compaction_skipped",
             Self::CompactionOverflowNotRecovered => "antigravity_compaction_overflow_not_recovered",
             Self::CodeModeReminded => "antigravity_code_mode_reminded",
+            Self::LocalSettlementUnlogged => "antigravity_local_settlement_unlogged",
             Self::CancelAdmissionSkipsAttempt => "antigravity_cancel_admission_skips_attempt",
             Self::RetryHintKept => "antigravity_retry_hint_kept",
             Self::ModelRetriesKeepsStale => "antigravity_model_retries_keeps_stale",
@@ -352,6 +355,7 @@ impl AntigravityMutation {
             | Self::CloseForgetsLateCommand
             | Self::FailedPollReleases
             | Self::CloseKeepsPolling
+            | Self::LocalSettlementUnlogged
             | Self::OwnerIsConversation
             | Self::OutputKept
             | Self::LogRewritten
@@ -470,6 +474,7 @@ impl AntigravityMutation {
             | Self::UserRulesDedupeDropped
             | Self::WebSearchUsesAgent
             | Self::ReadImageDropped
+            | Self::LocalSettlementUnlogged
             | Self::ReadImageStructuredDropped => Types::None,
         }
     }
@@ -1484,6 +1489,12 @@ fn simulate(seed: u64, mutation: AntigravityMutation) -> Outcome {
     nanocode_types_core::sim::mutate(mutation.types_core());
     nanocode_backend_antigravity_tools::sim::mutate(mutation.tools());
     nanocode_gates::sim::mutate(mutation.gates());
+    nanocode_subagents::sim::mutate(match mutation {
+        AntigravityMutation::LocalSettlementUnlogged => {
+            nanocode_subagents::sim::Mutation::FactsSettleUnlogged
+        }
+        _ => nanocode_subagents::sim::Mutation::None,
+    });
     nanocode::router_sim::mutate(mutation.router());
     let mut rng = Rng::derive(seed, "antigravity_durable cases");
     let mut stats = AntigravityStats {
@@ -1537,8 +1548,8 @@ fn simulate(seed: u64, mutation: AntigravityMutation) -> Outcome {
         }
     }
     let (calls, errors) = delegation::simulate(seed);
-    stats.cases += 2;
-    stats.epochs += 2;
+    stats.cases += 3;
+    stats.epochs += 3;
     stats.model_calls += calls;
     digest = fnv(digest, &calls.to_le_bytes());
     wrong.extend(errors);

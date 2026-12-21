@@ -231,6 +231,8 @@ pub(crate) async fn record_remote_call(
 struct SettledRecord {
     revision: u64,
     status: serde_json::Value,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    local: bool,
 }
 
 pub(crate) async fn record_settled(
@@ -238,11 +240,13 @@ pub(crate) async fn record_settled(
     child: &str,
     revision: u64,
     status: &impl Serialize,
+    local: bool,
 ) -> Result<(), StoreError> {
     let turn = format!("{REMOTE_CALLS}:settled:{revision}");
     let value = raw(&SettledRecord {
         revision,
         status: serde_json::to_value(status).map_err(|error| invalid("does not encode", error))?,
+        local,
     })?;
     append_once(logs, child, &turn, value).await
 }
@@ -770,10 +774,10 @@ async fn session_of(
     if !held || mutated(Mutation::FactsRemoteCallsUnread) {
         return Ok(session);
     }
-    tree.remote.insert(state.to_owned());
     let replay = logs.scoped(&remote, false).replay().await?;
     let recorded = read(&replay, calls, &remote, &mut tree.delivered, &mut tree.messages)?;
     let mut answers = Vec::new();
+    let mut has_remote_records = false;
     let settled_prefix = format!("{REMOTE_CALLS}:settled:");
     let dispatched_prefix = format!("{REMOTE_CALLS}:dispatched:");
     let dropped_prefix = format!("{REMOTE_CALLS}:dropped:");
@@ -781,6 +785,20 @@ async fn session_of(
         if !recorded.closed.contains(turn) {
             continue;
         }
+        if turn.starts_with(&settled_prefix) {
+            let settled: SettledRecord = serde_json::from_slice(value)
+                .map_err(|error| invalid("holds a settled status it cannot read", error))?;
+            has_remote_records |= !settled.local;
+            if session
+                .settled
+                .as_ref()
+                .is_none_or(|(revision, _)| *revision <= settled.revision)
+            {
+                session.settled = Some((settled.revision, settled.status));
+            }
+            continue;
+        }
+        has_remote_records = true;
         if let Some(id) = turn
             .strip_prefix(&dropped_prefix)
             .and_then(|id| id.parse::<u64>().ok())
@@ -800,18 +818,6 @@ async fn session_of(
                 .extend(ids.iter().map(|id| id.value()));
             continue;
         }
-        if turn.starts_with(&settled_prefix) {
-            let settled: SettledRecord = serde_json::from_slice(value)
-                .map_err(|error| invalid("holds a settled status it cannot read", error))?;
-            if session
-                .settled
-                .as_ref()
-                .is_none_or(|(revision, _)| *revision <= settled.revision)
-            {
-                session.settled = Some((settled.revision, settled.status));
-            }
-            continue;
-        }
         let call: RemoteCall = serde_json::from_slice(value)
             .map_err(|error| invalid("holds a remote call it cannot read", error))?;
         match (call.input, call.output) {
@@ -821,6 +827,9 @@ async fn session_of(
             (_, Some(output)) => answers.push((call.id, output, call.revision)),
             _ => {}
         }
+    }
+    if has_remote_records {
+        tree.remote.insert(state.to_owned());
     }
     for (id, output, revision) in answers {
         let revision = revision.unwrap_or(session.finished.max(1));
