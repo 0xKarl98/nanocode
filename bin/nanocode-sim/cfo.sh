@@ -563,6 +563,7 @@ default_table='
 1 canary_board_fenced_unsettled canary:40 --scenario board --mutation fenced_unsettled
 1 canary_runtime_sql_subagent_journal_keeps_revision canary:100:20 --scenario runtime --store sql --mutation subagent_journal_keeps_revision
 1 canary_runtime_sql_cell_journal_keeps_head canary:200:20 --scenario runtime --store sql --mutation cell_journal_keeps_head
+1 canary_marker_ordered canary:8 --scenario runtime --store sql --mutation dropped_marker_ordered
 1 canary_capture_redact_then_trim canary:4000 --scenario capture --mutation redact_then_trim
 8 cell_calls pass --scenario cell_calls
 2 cell_calls_twice pass --scenario cell_calls --twice
@@ -582,6 +583,20 @@ default_table='
 1 canary_cell_calls_unshared_tool_metadata canary:8 --scenario cell_calls --mutation unshared_tool_metadata
 1 canary_cell_calls_force_remote_10s_yield canary:8 --scenario cell_calls --mutation force_remote_10s_yield
 1 canary_cell_calls_restart_closes_link canary:8 --scenario cell_calls --mutation restart_closes_link
+1 canary_cell_calls_unrecorded canary:8 --scenario cell_calls --mutation unrecorded_call_runs
+1 canary_cell_calls_failed_save canary:8 --scenario cell_calls --mutation failed_save_forgets
+1 canary_cell_calls_overflow canary:8 --scenario cell_calls --mutation overflow_forgets
+1 canary_cell_calls_unmarked canary:8 --scenario cell_calls --mutation unmarked_skips_marker
+1 canary_cell_calls_abandon canary:8 --scenario cell_calls --mutation abandon_forgets_journal
+1 canary_cell_calls_replayable canary:8 --scenario cell_calls --mutation dropped_replayable
+1 canary_cell_calls_dropped_kept canary:8 --scenario cell_calls --mutation dropped_kept
+1 canary_cell_calls_unlisted canary:8 --scenario cell_calls --mutation write_only_sink_claims_empty
+1 canary_cell_calls_folds_suffix canary:8 --scenario cell_calls --mutation dropped_folds_suffix
+1 canary_cell_calls_stopped_save canary:8 --scenario cell_calls --mutation stopped_save_allows_call
+1 canary_cell_calls_reused_id canary:8 --scenario cell_calls --mutation cancel_reuses_cell_id
+1 canary_cell_calls_late_drain canary:8 --scenario cell_calls --mutation begin_turn_drains_late
+1 canary_cell_calls_term_offset canary:8 --scenario cell_calls --mutation finished_advances_returned
+1 canary_cell_calls_load_wait canary:8 --scenario cell_calls --mutation concurrent_load_skips_wait
 4 nested_meta pass --scenario nested_meta
 1 nested_meta_twice pass --scenario nested_meta --twice
 1 canary_nested_meta_forgets_written canary:8 --scenario nested_meta --mutation forgets_written
