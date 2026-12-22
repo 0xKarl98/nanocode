@@ -142,6 +142,8 @@ pub enum AntigravityMutation {
     ReadImageStructuredDropped,
     ReadPdfDropped,
     NestedPdfHidden,
+    ToolResultPartsDropped,
+    ToolResultBase64Kept,
 }
 
 impl AntigravityMutation {
@@ -215,6 +217,8 @@ impl AntigravityMutation {
         Self::ReadImageStructuredDropped,
         Self::ReadPdfDropped,
         Self::NestedPdfHidden,
+        Self::ToolResultPartsDropped,
+        Self::ToolResultBase64Kept,
     ];
 
     pub fn parse(name: &str) -> Option<Self> {
@@ -294,6 +298,8 @@ impl AntigravityMutation {
             Self::ReadImageStructuredDropped => "antigravity_read_image_structured_dropped",
             Self::ReadPdfDropped => "antigravity_read_pdf_dropped",
             Self::NestedPdfHidden => "antigravity_nested_pdf_hidden",
+            Self::ToolResultPartsDropped => "antigravity_tool_result_parts_dropped",
+            Self::ToolResultBase64Kept => "antigravity_tool_result_base64_kept",
         }
     }
 
@@ -349,6 +355,8 @@ impl AntigravityMutation {
             Self::ReadImageStructuredDropped => Production::ReadImageStructuredDropped,
             Self::ReadPdfDropped => Production::ReadPdfDropped,
             Self::NestedPdfHidden => Production::NestedPdfHidden,
+            Self::ToolResultPartsDropped => Production::ToolResultPartsDropped,
+            Self::ToolResultBase64Kept => Production::ToolResultBase64Kept,
             Self::RoutedSessionIdDropped
             | Self::NeonAliasUnresolved
             | Self::RetryHintKept
@@ -480,7 +488,9 @@ impl AntigravityMutation {
             | Self::ReadImageDropped
             | Self::ReadImageStructuredDropped
             | Self::ReadPdfDropped
-            | Self::NestedPdfHidden => Types::None,
+            | Self::NestedPdfHidden
+            | Self::ToolResultPartsDropped
+            | Self::ToolResultBase64Kept => Types::None,
         }
     }
 
@@ -1644,7 +1654,7 @@ fn simulate(seed: u64, mutation: AntigravityMutation) -> Outcome {
     stats.epochs += 1;
     wrong.extend(environment::simulate(seed));
     let (calls, errors) = read_image::simulate(seed);
-    stats.cases += 2;
+    stats.cases += 3;
     stats.epochs += 1;
     stats.model_calls += calls;
     digest = fnv(digest, &calls.to_le_bytes());
