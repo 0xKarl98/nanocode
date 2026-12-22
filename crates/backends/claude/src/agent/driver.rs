@@ -14,10 +14,19 @@ pub(super) fn compact(this: &Driver) -> BackendFuture<Result<()>> {
                 .session()
                 .admit(move || {
                     Box::pin(async move {
-                        state.compaction_cancel.set(Some(cancellation.clone()));
                         if state.life.stopped() {
                             return Err(NanocodeError::AgentStopped);
                         }
+                        if let Some(facts) = state.facts().filter(|facts| facts.facts_only())
+                            && !crate::sim::mutated(crate::sim::Mutation::CompactionWithoutTemplate)
+                            && facts.read(|fold| fold.rendering().is_none()).await?
+                        {
+                            return Err(NanocodeError::InvalidRequest(
+                                "run a turn before compacting a session without a rendering template"
+                                    .to_owned(),
+                            ));
+                        }
+                        state.compaction_cancel.set(Some(cancellation.clone()));
 
                         for cancel in state.cancellations.get().values() {
                             cancel.cancel();
