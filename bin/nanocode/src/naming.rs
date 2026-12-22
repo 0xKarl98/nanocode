@@ -1,11 +1,10 @@
 use crate::app::{App, AppEvent};
 use crate::host::Route;
 use crate::tempo::Tempo;
+use nanocode::agent::input::PromptMessageRole;
 use nanocode::{Agent, ClaudeModel, Model, ModelSelection, NanocodeError, SessionTitle};
 use nanocode_sync::{mpsc::UnboundedSender, watch};
 use nanocode_tui::transcript::NoticeLevel;
-
-const BOUNDLESS_TITLE_MODEL: &str = "anthropic/claude-haiku-5.5";
 
 fn title_model(model: &ModelSelection, route: Route) -> ModelSelection {
     match route {
@@ -15,7 +14,7 @@ fn title_model(model: &ModelSelection, route: Route) -> ModelSelection {
         Route::Native if model.as_codex().is_some_and(|model| !model.is_custom()) => {
             ModelSelection::Codex(Model::Luna)
         }
-        Route::Boundless => Tempo::boundless_model(BOUNDLESS_TITLE_MODEL),
+        Route::Boundless => Tempo::boundless_model("anthropic/claude-haiku-5.5"),
         _ => model.clone(),
     }
 }
@@ -187,23 +186,30 @@ impl App {
         let model = title_model(&self.model, self.route);
         let tx = self.tx.clone();
         nanocode_platform::spawn_task(async move {
-            let title = if title.is_empty() {
-                match agent.transcript().await {
-                    Ok(messages) => {
-                        agent
-                            .generate_title(nanocode_agent::title::transcript(&messages), model)
-                            .await
-                    }
-                    Err(error) => Err(error),
+            let result = async {
+                let title = if title.is_empty() {
+                    let transcript = agent
+                        .transcript()
+                        .await?
+                        .iter()
+                        .map(|message| match message.role() {
+                            PromptMessageRole::User => format!("User: {}", message.content()),
+                            PromptMessageRole::Assistant => {
+                                format!("Assistant: {}", message.content())
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n\n");
+                    agent.generate_title(transcript, model).await?
+                } else {
+                    Some(title)
+                };
+                match title {
+                    Some(title) => agent.set_title(SessionTitle::Chosen(title)).await,
+                    None => Ok(None),
                 }
-            } else {
-                Ok(Some(title))
-            };
-            let result = match title {
-                Ok(Some(title)) => agent.set_title(SessionTitle::Chosen(title)).await,
-                Ok(None) => Ok(None),
-                Err(error) => Err(error),
             }
+            .await
             .map_err(|error| error.to_string());
             drop(tx.send(AppEvent::Title {
                 session,

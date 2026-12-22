@@ -1,7 +1,7 @@
 use super::model_max_tokens;
 use super::{ContentBlock, Message, MessagesRequest, Result, Role, State, StopReason};
 use crate::{OutputConfig, collect_stream};
-use nanocode_agent_core::{HarnessFamily, ModelSelection, NanocodeError, title};
+use nanocode_agent_core::{ModelSelection, NanocodeError, title};
 use nanocode_sync::StreamExt;
 use serde_json::json;
 use std::sync::Arc;
@@ -12,26 +12,19 @@ impl State {
         content: String,
         model: ModelSelection,
     ) -> Result<Option<String>> {
-        if model.family() != HarnessFamily::Claude {
-            return Err(NanocodeError::InvalidRequest(format!(
-                "the Claude harness cannot title a session with {}",
-                model.as_str()
-            )));
-        }
         let Some(input) = title::input(&content) else {
             return Ok(None);
         };
-        let model = model.model;
-        let max_tokens = model_max_tokens(&model)
-            .or(self.max_tokens)
-            .ok_or_else(|| {
-                NanocodeError::InvalidRequest(format!(
-                    "unknown output limit for the title model {model}"
-                ))
-            })?;
         let mut request = MessagesRequest {
-            model: model.clone(),
-            max_tokens,
+            max_tokens: model_max_tokens(&model.model)
+                .or(self.max_tokens)
+                .ok_or_else(|| {
+                    NanocodeError::InvalidRequest(format!(
+                        "unknown output limit for the title model {}",
+                        model.model
+                    ))
+                })?,
+            model: model.model,
             cache_control: None,
             output_config: Some(OutputConfig {
                 effort: None,
@@ -67,7 +60,7 @@ impl State {
         let response = collect_stream(first, stream)
             .await
             .map_err(super::provider_error)?;
-        super::spend_aside(&self.session_id, &model, &response.usage);
+        super::spend_aside(&self.session_id, &request.model, &response.usage);
         if response.stop_reason != Some(StopReason::EndTurn) {
             return Err(failed("response"));
         }

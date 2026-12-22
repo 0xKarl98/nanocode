@@ -12,10 +12,8 @@ pub(crate) async fn generate_title(
     let Some(input) = title::input(content) else {
         return Ok(None);
     };
-    let thinking = model.default_thinking();
     config.retarget(model);
     config.strict_json_schema = Some(StrictJsonSchema::new("session_title", title::schema()));
-    let mut client = connect(Arc::new(config));
     let (events, _events) = EventSink::channel(provider_session_id.to_owned());
     let factory = ResponsesAttemptFactory::new(
         request_profile(
@@ -37,10 +35,17 @@ pub(crate) async fn generate_title(
         }],
     )])
     .generation_request();
-    let success = client
-        .execute(factory.generation(1, &history, model, thinking, ServiceTier::Standard))
-        .await?;
-    let ResponsesOutput::Generation(response) = success.into_output() else {
+    let ResponsesOutput::Generation(response) = connect(Arc::new(config))
+        .execute(factory.generation(
+            1,
+            &history,
+            model,
+            model.default_thinking(),
+            ServiceTier::Standard,
+        ))
+        .await?
+        .into_output()
+    else {
         return Err(NanocodeError::InvalidAttemptState {
             detail: "a session title returned a non-generation response",
         });
