@@ -661,7 +661,6 @@ impl AgentDriver {
                 }
                 if let Command::Compact { parent, result } = command {
                     let compaction: ExecutionFuture<'_, ()> = Box::pin(async {
-                        logical_turn_index = logical_turn_index.saturating_add(1);
                         let span = agent_compact_span(
                             parent.as_ref(),
                             session_id.as_str(),
@@ -728,6 +727,7 @@ impl AgentDriver {
                             drop(result.send(Err(error)));
                             return;
                         }
+                        logical_turn_index = logical_turn_index.saturating_add(1);
                         let execution_turn = self.execution.start_compaction(
                             default_thinking,
                             compaction_operation_id.clone(),

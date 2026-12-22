@@ -96,6 +96,7 @@ pub enum Mutation {
     BuildMismatchDropsPrefix,
     DynamicToolsMutateTemplate,
     CodeOnlyRebindMutatesTemplate,
+    CompactionWithoutTemplate,
     ForkDropsOneHourCache,
     MessageThreadNotRestored,
     TurnThinkingStrippedByMidTurnUser,
