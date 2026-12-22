@@ -45,6 +45,7 @@ mod tempo;
 mod update;
 mod vertex_claude;
 mod view;
+mod wallet;
 
 use std::{
     io::{IsTerminal, Write},

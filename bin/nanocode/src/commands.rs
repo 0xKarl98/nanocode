@@ -1,4 +1,4 @@
-pub const COMMANDS: [(&str, &str, &str); 56] = [
+pub const COMMANDS: [(&str, &str, &str); 55] = [
     (
         "/model",
         "[model]",
@@ -43,7 +43,7 @@ pub const COMMANDS: [(&str, &str, &str); 56] = [
     (
         "/login",
         "[codex|claude|google|antigravity|google-ai-plan|vertex|tempo|opencode]",
-        "sign in with ChatGPT, Claude, Google (Antigravity subscription), Vertex AI, Tempo ID or OpenCode; alone opens the provider picker; explicit Google API key, gateway and Vertex configuration is preserved",
+        "sign in with ChatGPT, Claude, Google (Antigravity subscription), Vertex AI or OpenCode, or view the Tempo wallet; alone opens the provider picker; explicit Google API key, gateway and Vertex configuration is preserved",
     ),
     (
         "/provider",
@@ -51,14 +51,9 @@ pub const COMMANDS: [(&str, &str, &str); 56] = [
         "choose a provider to sign in to (as /login)",
     ),
     (
-        "/fund",
-        "[usd]",
-        "buy MACH by card on Tempo ID for the Tempo account that pays for tools and tempo/ models",
-    ),
-    (
-        "/account",
-        "",
-        "open Tempo ID and show the Tempo account nanocode pays from",
+        "/wallet",
+        "[fund [usd] | 2fa | limit [usd]]",
+        "show the Tempo balance, buy MACH, add a passkey or change the 30-day spending limit",
     ),
     (
         "/pass",
