@@ -308,13 +308,27 @@ fn verify_direct_events(results: &[Value], fixtures: &Fixtures) -> Result<(), St
         "unsupported or corrupt image",
         "exceeds the",
     ];
-    if results.len() != mimes.len() + texts.len() {
+    let expected = direct_tool_calls().len();
+    if results.len() != expected {
         return Err(format!(
-            "expected 14 tool result events, got {}",
+            "expected {expected} tool result events, got {}",
             results.len()
         ));
     }
-    let (media, plain) = results.split_at(mimes.len());
+    let (pdf, rest) = results.split_last().ok_or("missing PDF event")?;
+    let items = pdf["result"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if !matches!(items, [text, file] if text["type"] == "input_text"
+        && text["text"].as_str().is_some_and(|s| s.contains("application/pdf"))
+        && file["type"] == "input_file"
+        && file["file_data"].as_str().and_then(BlobUrl::parse)
+            .is_some_and(|blob| blob.media_type() == "application/pdf"))
+    {
+        return Err(format!("direct PDF event has no offloaded file: {pdf}"));
+    }
+    let (media, plain) = rest.split_at(mimes.len());
     verify_direct_media_events(media, &mimes)?;
     for (idx, (event, text)) in plain.iter().zip(texts).enumerate() {
         if !event["result"]
@@ -328,9 +342,14 @@ fn verify_direct_events(results: &[Value], fixtures: &Fixtures) -> Result<(), St
         }
     }
     let raw = Value::from(results).to_string();
-    let leaked = [&fixtures.png_b64, &fixtures.jpeg_b64, &fixtures.webp_b64]
-        .into_iter()
-        .any(|data| raw.contains(data.as_str()));
+    let leaked = [
+        &fixtures.png_b64,
+        &fixtures.jpeg_b64,
+        &fixtures.webp_b64,
+        &fixtures.pdf_b64,
+    ]
+    .into_iter()
+    .any(|data| raw.contains(data.as_str()));
     if leaked || raw.contains(";base64,") {
         return Err("direct tool result events leaked inline base64".to_owned());
     }
@@ -601,7 +620,14 @@ fn verify_code_mode_event(results: &[Value], fixtures: &Fixtures) -> Result<(), 
         .first()
         .is_some_and(|item| item["type"] == "input_text" && item["text"].is_string());
     let shown = items.get(1..).unwrap_or_default();
-    if !described || shown.len() != 3 || shown.iter().any(|item| *item != image) {
+    let pdf = json!({
+        "type": "input_file",
+        "file_data": format!("data:application/pdf;base64,{}", fixtures.pdf_b64),
+    });
+    if !described
+        || !matches!(shown, [first, second, third, file]
+        if *first == image && *second == image && *third == image && *file == pdf)
+    {
         return Err(format!(
             "agy cm img exec event does not carry its inline images: {event}"
         ));
