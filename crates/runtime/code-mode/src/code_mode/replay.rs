@@ -134,6 +134,15 @@ pub trait CellJournalSink: Send + Sync + 'static {
         })
     }
 
+    fn load_for_recovery(
+        &self,
+        session_id: &str,
+    ) -> HostFuture<'static, Result<(Vec<CellJournal>, bool), String>> {
+        let complete = self.retains_all_dispatched_calls();
+        let loading = self.load(session_id);
+        Box::pin(async move { loading.await.map(|cells| (cells, complete)) })
+    }
+
     fn load_cell(
         &self,
         session_id: &str,
@@ -913,9 +922,9 @@ impl CellJournals {
     }
 
     async fn load_now(&self, sink: &Arc<dyn CellJournalSink>, session_id: &str) {
-        match sink.load(session_id).await {
-            Ok(cells) => {
-                if sink.retains_all_dispatched_calls() {
+        match sink.load_for_recovery(session_id).await {
+            Ok((cells, complete)) => {
+                if complete {
                     self.0.calls.update(|calls| {
                         for cell in &cells {
                             calls.insert((cell.session_id.clone(), cell.origin_call_id.clone()));
@@ -1047,6 +1056,8 @@ impl CellJournals {
             self.0.calls.update(|calls| {
                 calls.insert((record.session_id.clone(), record.origin_call_id.clone()))
             });
+        } else {
+            self.0.listed.update(|listed| listed.remove(&record.session_id));
         }
         let record = Arc::downgrade(record);
         self.0.cells.update(|cells| {

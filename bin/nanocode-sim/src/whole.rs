@@ -175,8 +175,19 @@ impl JournalMutation {
             Self::SubagentJournalKeepsRevision => {
                 nanocode_durability::sim::Mutation::SubagentJournalKeepsRevision
             }
-            Self::CellJournalKeepsHead => nanocode_durability::sim::Mutation::CellJournalKeepsHead,
-            Self::DroppedMarkerOrdered => nanocode_durability::sim::Mutation::DroppedMarkerOrdered,
+            Self::CellJournalKeepsHead | Self::DroppedMarkerOrdered => {
+                nanocode_durability::sim::Mutation::None
+            }
+        }
+    }
+
+    const fn cell_journal(self) -> nanocode_agent_host::sim::Mutation {
+        match self {
+            Self::CellJournalKeepsHead => nanocode_agent_host::sim::Mutation::CellJournalKeepsHead,
+            Self::DroppedMarkerOrdered => nanocode_agent_host::sim::Mutation::DroppedMarkerOrdered,
+            Self::None | Self::SubagentJournalKeepsRevision => {
+                nanocode_agent_host::sim::Mutation::None
+            }
         }
     }
 }
@@ -1378,6 +1389,7 @@ pub fn simulate(seed: u64, options: WholeOptions) -> WholeOutcome {
         world.target_cancel(format!("{}.t0.", label_of(0)));
     }
     nanocode_durability::sim::mutate(options.store_mutation.journal());
+    nanocode_agent_host::sim::mutate(options.store_mutation.cell_journal());
     crate::sqlstore::forget_journal_losses();
     let wire = match shape.wire {
         WireKind::Transport => Wire::Transport(Arc::new(Network::new(

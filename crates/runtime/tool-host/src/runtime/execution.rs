@@ -1252,15 +1252,7 @@ impl NativeToolRuntime {
                     let local_unsent = self
                         .code_mode
                         .never_recorded(context.session_id(), context.call_id());
-                    if local_unsent
-                        || nanocode_code_mode::sim::mutated(
-                            nanocode_code_mode::sim::Mutation::RecoverShortCircuitsUnsent,
-                        )
-                    {
-                        Err(error)
-                    } else {
-                        Ok(None)
-                    }
+                    if local_unsent { Err(error) } else { Ok(None) }
                 }
                 other => other,
             }

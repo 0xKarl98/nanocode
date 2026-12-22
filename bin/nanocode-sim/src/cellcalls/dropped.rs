@@ -1446,6 +1446,9 @@ fn folded(seed: u64) -> Result<(), String> {
 
 fn write_only(seed: u64, clock: &Clock) -> Result<(), String> {
     let session = format!("dropped-write-only-{seed}");
+    if super::block(WriteOnly.load(&session)).is_ok() {
+        return Err("write_only_sink_claims_empty: a write-only sink listed journals".to_owned());
+    }
     let cells = LocalCells::new().journals(CellJournals::with_sink(Arc::new(WriteOnly)));
     let mut spawned = Vec::new();
     match recover(&cells, (&session, "unlisted"), &mut spawned, clock)? {

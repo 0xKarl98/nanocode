@@ -240,7 +240,7 @@ const fn writing(slot: &mut Session) -> Session {
 }
 
 fn keeps_head() -> bool {
-    nanocode_durability::sim::mutated(nanocode_durability::sim::Mutation::CellJournalKeepsHead)
+    crate::sim::mutated(crate::sim::Mutation::CellJournalKeepsHead)
 }
 
 async fn replace(
@@ -308,10 +308,8 @@ fn blanked(cell_id: u64, cell: Cell) -> Vec<StoreRecord> {
 }
 
 fn settlement(update: &CellJournalUpdate) -> Settle {
-    let dropped = update.is_dropped()
-        && !nanocode_durability::sim::mutated(
-            nanocode_durability::sim::Mutation::DroppedMarkerOrdered,
-        );
+    let dropped =
+        update.is_dropped() && !crate::sim::mutated(crate::sim::Mutation::DroppedMarkerOrdered);
     let completed = update
         .calls
         .iter()
@@ -454,6 +452,14 @@ impl CellJournalSink for DurableCellJournals {
     }
 
     fn load(&self, session_id: &str) -> HostFuture<'static, Result<Vec<CellJournal>, String>> {
+        let loading = self.load_for_recovery(session_id);
+        Box::pin(async move { loading.await.map(|(cells, _)| cells) })
+    }
+
+    fn load_for_recovery(
+        &self,
+        session_id: &str,
+    ) -> HostFuture<'static, Result<(Vec<CellJournal>, bool), String>> {
         let store = self.store.clone();
         let sessions = Arc::clone(&self.sessions);
         let session_id = session_id.to_owned();
@@ -495,8 +501,9 @@ async fn load(
     store: SharedStore,
     session_id: String,
     session: &mut Session,
-) -> Result<Vec<CellJournal>, String> {
-    let (_, cells, _, _) = owned(&store, &session_id, session).await?;
+) -> Result<(Vec<CellJournal>, bool), String> {
+    let (owned, cells, _, _) = owned(&store, &session_id, session).await?;
+    let pristine = owned.state.payload.is_none();
     let state = state_id(&session_id);
     let mut journals = Vec::new();
     for (cell_id, cell) in cells.iter() {
@@ -547,7 +554,7 @@ async fn load(
         }
         journals.extend(CellJournal::fold(updates));
     }
-    Ok(journals)
+    Ok((journals, pristine))
 }
 
 async fn save_stored(
