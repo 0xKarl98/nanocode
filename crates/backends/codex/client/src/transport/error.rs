@@ -208,10 +208,28 @@ impl std::fmt::Display for ResponsesError {
             Self::EncodeRequest(..) => {
                 formatter.write_str("failed to encode a Responses WebSocket request")
             }
-            Self::InvalidPayload { event, .. } => write!(
-                formatter,
-                "Responses API event did not match its declared type: {event}"
-            ),
+            Self::InvalidPayload { source, event } => {
+                if crate::sim::mutated(crate::sim::Mutation::InvalidPayloadEchoesRawEvent) {
+                    return write!(
+                        formatter,
+                        "Responses API event did not match its declared type: {source}: {event}"
+                    );
+                }
+                let category = json_error_category(source);
+                let line = source.line();
+                let column = source.column();
+                if let Some(kind) = recognized_event_type(event) {
+                    write!(
+                        formatter,
+                        "Responses API event '{kind}' did not match its declared type ({category} error at line {line} column {column})"
+                    )
+                } else {
+                    write!(
+                        formatter,
+                        "Responses API event did not match its declared type ({category} error at line {line} column {column})"
+                    )
+                }
+            }
             Self::Closed { detail } => write!(formatter, "Responses WebSocket closed {detail}"),
             Self::MessageTooLarge { detail } => write!(
                 formatter,
@@ -853,6 +871,47 @@ fn invalid_provider_stream(detail: &str) -> bool {
             "Responses: invalid provider stream" | "Error: Responses: invalid provider stream"
         )
     })
+}
+
+fn json_error_category(source: &serde_json::Error) -> &'static str {
+    match source.classify() {
+        serde_json::error::Category::Io => "io",
+        serde_json::error::Category::Syntax => "syntax",
+        serde_json::error::Category::Data => "data",
+        serde_json::error::Category::Eof => "eof",
+    }
+}
+
+fn recognized_event_type(raw: &str) -> Option<&'static str> {
+    #[derive(serde::Deserialize)]
+    struct EventTypeOnly {
+        #[serde(rename = "type")]
+        kind: String,
+    }
+    let parsed = serde_json::from_str::<EventTypeOnly>(raw).ok()?;
+    match parsed.kind.as_str() {
+        "response.created" => Some("response.created"),
+        "response.in_progress" => Some("response.in_progress"),
+        "response.output_item.added" => Some("response.output_item.added"),
+        "response.output_item.done" => Some("response.output_item.done"),
+        "response.output_text.delta" => Some("response.output_text.delta"),
+        "response.output_text.done" => Some("response.output_text.done"),
+        "response.refusal.delta" => Some("response.refusal.delta"),
+        "response.refusal.done" => Some("response.refusal.done"),
+        "response.content_part.added" => Some("response.content_part.added"),
+        "response.function_call_arguments.delta" => Some("response.function_call_arguments.delta"),
+        "response.custom_tool_call_input.delta" => Some("response.custom_tool_call_input.delta"),
+        "response.reasoning_summary_text.delta" => Some("response.reasoning_summary_text.delta"),
+        "response.reasoning_summary.delta" => Some("response.reasoning_summary.delta"),
+        "response.reasoning_summary_text.done" => Some("response.reasoning_summary_text.done"),
+        "response.reasoning_text.delta" => Some("response.reasoning_text.delta"),
+        "response.reasoning_summary_part.added" => Some("response.reasoning_summary_part.added"),
+        "response.completed" => Some("response.completed"),
+        "response.failed" => Some("response.failed"),
+        "response.incomplete" => Some("response.incomplete"),
+        "error" => Some("error"),
+        _ => None,
+    }
 }
 
 fn is_transient_transport_detail(detail: &str) -> bool {
