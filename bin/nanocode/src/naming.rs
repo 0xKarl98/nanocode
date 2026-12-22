@@ -211,18 +211,16 @@ impl App {
             Naming::Reading { prompt, .. } => prompt.clone(),
             _ => None,
         };
+        let titled = matches!(
+            update,
+            TitleUpdate::Read(Ok(Some(_)))
+                | TitleUpdate::Generated(Ok(Some(_)))
+                | TitleUpdate::Renamed(Ok(Some(_)))
+        );
         self.naming = Some(match update {
-            TitleUpdate::Read(Ok(Some(title))) | TitleUpdate::Generated(Ok(Some(title))) => {
-                Naming::Titled { session, title }
-            }
-            TitleUpdate::Renamed(Ok(Some(title))) => {
-                if let Some(titles) = &self.rex_tab_titles
-                    && titles.send(title.clone()).is_err()
-                {
-                    self.flash("Conversation renamed, but the Rex tab writer stopped");
-                }
-                Naming::Titled { session, title }
-            }
+            TitleUpdate::Read(Ok(Some(title)))
+            | TitleUpdate::Generated(Ok(Some(title)))
+            | TitleUpdate::Renamed(Ok(Some(title))) => Naming::Titled { session, title },
             TitleUpdate::Read(Ok(None)) | TitleUpdate::Generated(Ok(None)) => {
                 Naming::Untitled { session }
             }
@@ -247,6 +245,12 @@ impl App {
                 Naming::Untitled { session }
             }
         });
+        if titled
+            && let (Some(titles), Some(title)) = (&self.rex_tab_titles, self.title())
+            && titles.send(title.to_owned()).is_err()
+        {
+            self.flash("Conversation renamed, but the Rex tab writer stopped");
+        }
         if let (Some(prompt), Some(agent)) = (pending, self.agent.clone())
             && self.naming.as_ref().and_then(Naming::session) == Some(agent.session_id())
         {
