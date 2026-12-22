@@ -356,6 +356,7 @@ default_table='
 1 canary_request_close_owned_request_held canary:8 --scenario request_close --mutation owned_request_held
 1 canary_request_close_owned_cancel_closes canary:8 --scenario request_close --mutation owned_cancel_closes
 1 canary_request_close_cancel_hold_kept canary:8 --scenario request_close --mutation subagents_cancel_hold_kept
+1 canary_request_close_completion_usage_dropped canary:8 --scenario request_close --mutation completion_usage_dropped
 1 canary_request_close_late_pass_replaces_answer canary:100 --scenario request_close --mutation late_pass_replaces_answer
 1 request_close_pinned_wait_read_bravo pass --scenario request_close --seed 3
 1 request_close_pinned_wait_read_alpha pass --scenario request_close --seed 8
