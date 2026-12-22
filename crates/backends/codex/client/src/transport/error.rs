@@ -5,9 +5,10 @@ use nanocode_http::layer::retry;
 use super::RetryAfter;
 
 use super::api_error::{
-    api_error_has_code, api_error_is_checkpoint_missing, api_error_is_connection_expired,
-    api_error_is_content_filter, api_error_is_terminal, api_error_status, api_error_throttle,
-    invalid_tool_schema_path, retryable_api_error, retryable_api_error_received,
+    api_error_code_message, api_error_has_code, api_error_is_checkpoint_missing,
+    api_error_is_connection_expired, api_error_is_content_filter, api_error_is_response_failure,
+    api_error_is_terminal, api_error_status, api_error_throttle, invalid_tool_schema_path,
+    retryable_api_error, retryable_api_error_received,
 };
 
 #[derive(Debug)]
@@ -177,10 +178,19 @@ impl std::fmt::Display for ResponsesError {
             Self::Handshake { detail, .. } => {
                 write!(formatter, "Responses WebSocket handshake failed: {detail}")
             }
-            Self::HandshakeRejected { status, body, .. } => write!(
-                formatter,
-                "Responses WebSocket handshake was rejected with HTTP {status}: {body}"
-            ),
+            Self::HandshakeRejected { status, body, .. } => {
+                if let Some((code, message)) = api_error_code_message(body) {
+                    write!(
+                        formatter,
+                        "Responses WebSocket handshake rejected (HTTP {status}, {code}): {message}"
+                    )
+                } else {
+                    write!(
+                        formatter,
+                        "Responses WebSocket handshake was rejected with HTTP {status}: {body}"
+                    )
+                }
+            }
             Self::Send { detail, .. } => write!(
                 formatter,
                 "failed to send a Responses WebSocket frame: {detail}"
@@ -236,7 +246,11 @@ impl std::fmt::Display for ResponsesError {
                 "Responses WebSocket request exceeds the server's message size limit: {detail}"
             ),
             Self::Api { event, .. } => {
-                write!(formatter, "Responses API returned an error event: {event}")
+                if let Some((code, message)) = api_error_code_message(event) {
+                    write!(formatter, "Responses API returned {code}: {message}")
+                } else {
+                    write!(formatter, "Responses API returned an error event: {event}")
+                }
             }
             Self::ContextWindowExceeded { .. } => {
                 formatter.write_str("Responses input exceeded the model context window")
@@ -249,10 +263,19 @@ impl std::fmt::Display for ResponsesError {
             Self::HttpRequest { detail, .. } => {
                 write!(formatter, "Responses HTTPS request failed: {detail}")
             }
-            Self::HttpRejected { status, body, .. } => write!(
-                formatter,
-                "Responses HTTPS request was rejected with HTTP {status}: {body}"
-            ),
+            Self::HttpRejected { status, body, .. } => {
+                if let Some((code, message)) = api_error_code_message(body) {
+                    write!(
+                        formatter,
+                        "Responses HTTPS request was rejected with HTTP {status}: {code}: {message}"
+                    )
+                } else {
+                    write!(
+                        formatter,
+                        "Responses HTTPS request was rejected with HTTP {status}: {body}"
+                    )
+                }
+            }
             Self::Interrupted { detail } => {
                 write!(
                     formatter,
@@ -309,7 +332,9 @@ impl ResponsesError {
                 retry_after,
                 should_retry,
             } if should_retry.unwrap_or_else(|| {
-                (*status == 403 || retry::retryable_status(*status)) && !api_error_is_terminal(body)
+                retry_after.is_some()
+                    || (*status == 403 || retry::retryable_status(*status))
+                        && !api_error_is_terminal(body)
             }) =>
             {
                 let class = match status {
@@ -353,7 +378,9 @@ impl ResponsesError {
                 retry_after,
                 should_retry,
             } if should_retry.unwrap_or_else(|| {
-                retry::retryable_status_with_body(*status, body) && !api_error_is_terminal(body)
+                retry_after.is_some()
+                    || (retry::retryable_status_with_body(*status, body))
+                        && !api_error_is_terminal(body)
             }) =>
             {
                 let class = match status {
@@ -428,33 +455,53 @@ impl ResponsesError {
         }
     }
 
+    pub(crate) const fn retry_refused(&self) -> bool {
+        matches!(
+            self,
+            Self::HttpRejected {
+                should_retry: Some(false),
+                ..
+            } | Self::HandshakeRejected {
+                should_retry: Some(false),
+                ..
+            }
+        )
+    }
+
     pub(crate) fn is_terminal_provider_error(&self) -> bool {
         match self {
             Self::Api { event, .. } => api_error_is_terminal(event),
             Self::HttpRejected {
-                body, should_retry, ..
+                body,
+                should_retry,
+                retry_after,
+                ..
             }
             | Self::HandshakeRejected {
-                body, should_retry, ..
-            } => *should_retry != Some(true) && api_error_is_terminal(body),
+                body,
+                should_retry,
+                retry_after,
+                ..
+            } => {
+                *should_retry != Some(true) && retry_after.is_none() && api_error_is_terminal(body)
+            }
             _ => false,
         }
     }
 
     #[must_use]
     pub fn rejected(&self) -> bool {
-        if self.retry_advice().is_some()
-            || self.is_checkpoint_missing()
-            || self.throttled_for().is_some()
-        {
+        if self.retry_advice().is_some() || self.is_checkpoint_missing() {
             return false;
         }
         match self {
             Self::HttpRejected { status, .. } | Self::HandshakeRejected { status, .. } => {
-                rejected_status(*status)
+                *status >= 400
             }
             Self::Api { event, .. } => {
-                api_error_is_terminal(event) || api_error_status(event).is_some_and(rejected_status)
+                api_error_is_terminal(event)
+                    || api_error_status(event).is_some_and(rejected_status)
+                    || api_error_is_response_failure(event)
             }
             _ => false,
         }

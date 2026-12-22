@@ -2061,10 +2061,7 @@ impl AgentDriver {
                             (Err(error), false, None)
                         }
                         disposition => {
-                            let retryable = error
-                                .responses_error()
-                                .is_some_and(|source| source.retry_advice().is_some())
-                                || matches!(error, NanocodeError::TurnStopped)
+                            let retryable = matches!(error, NanocodeError::TurnStopped)
                                 || matches!(
                                     disposition,
                                     Some(crate::ExecutionPolicyDisposition::Retry)
