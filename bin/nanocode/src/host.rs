@@ -1200,7 +1200,16 @@ impl Host {
             None => builder.durability(nanocode::durability::MemoryStore::new()?),
         };
         if let Some(gates) = &config.gates {
-            builder = builder.gate_turns(std::sync::Arc::clone(gates.facts()));
+            use nanocode::log_query::{GateLogIndex, LogQueryTools};
+            use std::sync::Arc;
+
+            let index = GateLogIndex::recorded(Arc::clone(gates.store()), |family| {
+                family_extract(&nanocode::HarnessFamily::new(family))
+            })
+            .with_extracts(gates.facts().clone());
+            builder = builder
+                .gate_turns(Arc::clone(gates.facts()))
+                .tool_provider(LogQueryTools::allow_all(Arc::new(index)));
         }
         if config.subagents == Subagents::Off {
             builder = builder.without_subagents();
