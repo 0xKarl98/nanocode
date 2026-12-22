@@ -23,7 +23,7 @@ pub fn schema() -> Value {
 
 #[must_use]
 pub fn parse(text: &str) -> Option<String> {
-    serde_json::from_str::<Value>(text)
+    serde_json::from_str::<Value>(text.get(text.find('{')?..=text.rfind('}')?)?)
         .ok()?
         .get("title")?
         .as_str()

@@ -10,7 +10,7 @@ use nanocode_agent_core::{
     input::{Prompt, PromptMessageRole},
 };
 use nanocode_backend_antigravity_client::{
-    ClientError, Content, FunctionCall, Part, Reply, StreamEvent,
+    ClientError, Content, FunctionCall, Json, Part, Reply, StreamEvent,
 };
 use nanocode_backend_antigravity_tools::{
     REMINDER, local_timestamp, system_message, truncate, with_header,
@@ -1642,6 +1642,45 @@ impl Inner {
                 append(last, &system_message(REMINDER));
             }
         }
+    }
+
+    pub(crate) async fn generate_title(
+        &self,
+        content: String,
+        model: nanocode_agent_core::ModelSelection,
+    ) -> Result<Option<String>> {
+        let Some(input) = nanocode_agent_core::title::input(&content) else {
+            return Ok(None);
+        };
+        let profile = Profile::for_model(&model.model).with_level(Some("LOW"));
+        let mut generation = profile.generation(profile.max_output_tokens);
+        if let Json::Object(fields) = &mut generation {
+            fields.push(("responseMimeType".to_owned(), Json::str("application/json")));
+        }
+        let body = Json::object([
+            (
+                "contents",
+                Json::Array(vec![Json::object([
+                    ("role", Json::str("user")),
+                    (
+                        "parts",
+                        Json::Array(vec![Json::object([("text", Json::str(input))])]),
+                    ),
+                ])]),
+            ),
+            (
+                "systemInstruction",
+                crate::request::Prefix::new(nanocode_agent_core::title::INSTRUCTIONS, &[]).system,
+            ),
+            ("generationConfig", generation),
+        ])
+        .encode();
+        let reply = self
+            .origin(None)
+            .scope(self.config.client.generate(&profile.model, &body))
+            .await
+            .map_err(|error| model_error(&error))?;
+        Ok(nanocode_agent_core::title::parse(&visible(&reply.parts)))
     }
 
     pub(crate) async fn side_question(&self, question: String) -> Result<SideAnswer> {

@@ -798,6 +798,15 @@ impl LifecycleBackend for Driver {
         Box::pin(async move { inner.side_question(question).await })
     }
 
+    fn generate_title(
+        &self,
+        content: String,
+        model: ModelSelection,
+    ) -> BackendFuture<Result<Option<String>>> {
+        let inner = Arc::clone(&self.inner);
+        Box::pin(async move { inner.generate_title(content, model).await })
+    }
+
     fn transcript(&self) -> BackendFuture<Result<Vec<nanocode_agent_core::input::PromptMessage>>> {
         let settled = self.inner.settled.get();
         Box::pin(async move { Ok(crate::durability::prompt_messages(&settled.contents)) })

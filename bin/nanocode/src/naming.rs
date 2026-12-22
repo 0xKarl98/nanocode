@@ -2,19 +2,21 @@ use crate::app::{App, AppEvent};
 use crate::host::Route;
 use crate::tempo::Tempo;
 use nanocode::agent::input::PromptMessageRole;
+use nanocode::antigravity::FAMILY;
 use nanocode::{Agent, ClaudeModel, Model, ModelSelection, NanocodeError, SessionTitle};
 use nanocode_sync::{mpsc::UnboundedSender, watch};
 use nanocode_tui::transcript::NoticeLevel;
 
 fn title_model(model: &ModelSelection, route: Route) -> ModelSelection {
+    let native = matches!(route, Route::Native) && model.family().as_str() != FAMILY;
     match route {
-        Route::Native if model.as_claude().is_some() => {
-            ModelSelection::Claude(ClaudeModel::Haiku45)
-        }
-        Route::Native if model.as_codex().is_some_and(|model| !model.is_custom()) => {
-            ModelSelection::Codex(Model::Luna)
-        }
         Route::Boundless => Tempo::boundless_model("anthropic/claude-haiku-5.5"),
+        _ if native && model.is_anthropic_model() => {
+            ModelSelection::new(model.family(), ClaudeModel::Haiku45.as_str())
+        }
+        _ if native && model.is_openai_model() => {
+            ModelSelection::new(model.family(), Model::Luna.as_str())
+        }
         _ => model.clone(),
     }
 }

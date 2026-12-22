@@ -1083,6 +1083,7 @@ impl Inner {
     #[allow(clippy::too_many_arguments)]
     async fn call_model(
         &self,
+        model: &str,
         system_prompt: &str,
         messages: &[PiMessage],
         specs: &[PiToolSpec],
@@ -1092,12 +1093,11 @@ impl Inner {
         events: &AgentEventPublisher,
     ) -> Result<PiModelResponse> {
         let model_call_index = self.model_calls.fetch_add(1, Ordering::AcqRel);
-        let model = self.model_name();
         let max_tokens = self
             .config
             .max_output_tokens
             .unwrap_or_else(|| default_max_output_tokens(model));
-        match self.provider_kind() {
+        match ProviderKind::for_model(model) {
             ProviderKind::Anthropic => {
                 let sender = self
                     .config
@@ -1259,6 +1259,31 @@ impl Inner {
         }
     }
 
+    async fn generate_title(
+        &self,
+        content: String,
+        model: ModelSelection,
+    ) -> Result<Option<String>> {
+        let Some(input) = nanocode_agent_core::title::input(&content) else {
+            return Ok(None);
+        };
+        let (runtime, _events) =
+            nanocode_agent_core::backend::BackendRuntime::new(self.config.session_id.clone());
+        let response = self
+            .call_model(
+                &model.model,
+                nanocode_agent_core::title::INSTRUCTIONS,
+                &[PiMessage::user_text(input)],
+                &[],
+                Thinking::Low,
+                None,
+                CacheRetention::None,
+                &runtime.events(),
+            )
+            .await?;
+        Ok(nanocode_agent_core::title::parse(&response.text()))
+    }
+
     async fn compact_messages(
         &self,
         messages: &mut Vec<PiMessage>,
@@ -1285,6 +1310,7 @@ impl Inner {
                 let prompt = build_compaction_prompt(&transcript, plan.previous_summary.as_deref());
                 let resp = self
                     .call_model(
+                        self.model_name(),
                         SUMMARIZATION_SYSTEM_PROMPT,
                         &[PiMessage::user_text(prompt)],
                         &[],
@@ -1301,6 +1327,7 @@ impl Inner {
             let prefix_prompt = build_turn_prefix_prompt(&prefix_transcript);
             let prefix_resp = self
                 .call_model(
+                    self.model_name(),
                     SUMMARIZATION_SYSTEM_PROMPT,
                     &[PiMessage::user_text(prefix_prompt)],
                     &[],
@@ -1318,6 +1345,7 @@ impl Inner {
             let prompt = build_compaction_prompt(&transcript, plan.previous_summary.as_deref());
             let resp = self
                 .call_model(
+                    self.model_name(),
                     SUMMARIZATION_SYSTEM_PROMPT,
                     &[PiMessage::user_text(prompt)],
                     &[],
@@ -1984,6 +2012,7 @@ impl Inner {
             let model_started = nanocode_platform::now();
             let model_result = {
                 let model_fut = self.call_model(
+                    self.model_name(),
                     &system_prompt,
                     &messages,
                     &specs,
@@ -2725,6 +2754,15 @@ impl LifecycleBackend for Driver {
             inner.commit_compaction("", None, &msgs).await;
             inner.persist_checkpoint().await
         })
+    }
+
+    fn generate_title(
+        &self,
+        content: String,
+        model: ModelSelection,
+    ) -> BackendFuture<Result<Option<String>>> {
+        let inner = Arc::clone(&self.inner);
+        Box::pin(async move { inner.generate_title(content, model).await })
     }
 
     fn side_question(&self, _question: String) -> BackendFuture<Result<SideAnswer>> {
