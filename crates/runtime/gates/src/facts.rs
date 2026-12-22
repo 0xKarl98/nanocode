@@ -1962,11 +1962,15 @@ impl GateFactLog {
         Arc::clone(self.bound.get().unwrap_or(&self.config.extract))
     }
 
-    pub fn bind(&self, extract: &Arc<dyn Extract>) -> Result<(), GatesError> {
-        let current = self.bound.get_or_init(|| match self.task.get() {
+    fn bind_once(&self, extract: &Arc<dyn Extract>) -> &Arc<dyn Extract> {
+        self.bound.get_or_init(|| match self.task.get() {
             Some(_) => self.extract(),
             None => Arc::clone(extract),
-        });
+        })
+    }
+
+    pub fn bind(&self, extract: &Arc<dyn Extract>) -> Result<(), GatesError> {
+        let current = self.bind_once(extract);
         if std::ptr::addr_eq(Arc::as_ptr(current), Arc::as_ptr(extract)) {
             return Ok(());
         }
@@ -2673,11 +2677,16 @@ impl FactLogs for GateFacts {
         summary: StateSummary,
     ) -> StoreFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            if summary.attributes.get("origin").is_some_and(|origin| origin == "fork")
-                && let Some(parent) = summary.parent.as_deref()
+            if let Some(parent) = summary.parent.as_deref()
                 && let Some(extract) = self.bound(parent)
             {
-                self.bind(&state, &extract).map_err(stored)?;
+                match summary.attributes.get("origin").map(String::as_str) {
+                    Some("fork") => self.bind(&state, &extract).map_err(stored)?,
+                    Some("subagent") if self.index.same_family(parent, &summary).await? => {
+                        self.log(&state).bind_once(&extract);
+                    }
+                    _ => {}
+                }
             }
             self.index.describe(&state, summary).await
         })
@@ -2921,6 +2930,20 @@ impl SessionIndex {
                 Ok::<_, StoreError>(Atom::new(sessions))
             })
             .await
+    }
+
+    async fn same_family(&self, parent: &str, child: &StateSummary) -> Result<bool, StoreError> {
+        let Some(family) = child.attributes.get("family") else {
+            return Ok(false);
+        };
+        Ok(self.sessions().await?.read(|sessions| {
+            sessions
+                .known
+                .get(parent)
+                .and_then(|entry| entry.summary.as_ref())
+                .and_then(|summary| summary.attributes.get("family"))
+                == Some(family)
+        }))
     }
 
     async fn summary(&self, state_id: &str) -> Result<Option<StateSummary>, StoreError> {
