@@ -897,6 +897,21 @@ impl Agent {
         self.backend.generate_title(prompt).await
     }
 
+    pub async fn generate_title_with_model(
+        &self,
+        content: impl Into<String>,
+        model: crate::ModelSelection,
+    ) -> Result<Option<String>> {
+        let content = content.into();
+        if content.trim().is_empty() {
+            return Err(NanocodeError::InvalidRequest(
+                "a title prompt must not be empty".to_owned(),
+            ));
+        }
+        model.validate()?;
+        self.backend.generate_title_with_model(content, model).await
+    }
+
     #[doc(hidden)]
     #[must_use]
     pub fn with_interrupted_turns(self, turns: Vec<(String, serde_json::Value)>) -> Self {

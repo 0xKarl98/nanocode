@@ -456,6 +456,14 @@ impl LifecycleBackend for Owned {
     fn generate_title(&self, prompt: String) -> BackendFuture<Result<Option<String>>> {
         self.0.backend().generate_title(prompt)
     }
+
+    fn generate_title_with_model(
+        &self,
+        content: String,
+        model: crate::ModelSelection,
+    ) -> BackendFuture<Result<Option<String>>> {
+        self.0.backend().generate_title_with_model(content, model)
+    }
     fn reopen(
         &self,
         events: nanocode_types::events::AgentEventPublisher,
