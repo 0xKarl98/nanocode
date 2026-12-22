@@ -4170,11 +4170,13 @@ impl Registry {
                     .and_then(|scope| scope.sessions.get_mut(&id))
                     .filter(|session| matches!(session.status, AgentStatus::Pending))
                 {
-                    let recorded = recorded.and_then(|(revision, status)| {
-                        serde_json::from_value::<AgentStatus>(status)
-                            .ok()
-                            .map(|status| (revision, status))
-                    });
+                    let recorded = recorded
+                        .filter(|(revision, _)| submitted.is_none_or(|value| value <= *revision))
+                        .and_then(|(revision, status)| {
+                            serde_json::from_value::<AgentStatus>(status)
+                                .ok()
+                                .map(|status| (revision, status))
+                        });
                     let settled = match recorded {
                         Some((revision, status)) => {
                             session.last_output = match &status {
