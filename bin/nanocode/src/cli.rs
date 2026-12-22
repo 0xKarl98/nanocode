@@ -21,7 +21,9 @@ pub enum Command {
     Sessions(SessionsArgs),
     Log(LogArgs),
     Exec(SessionArgs),
-    Models,
+    Models {
+        all: bool,
+    },
     Resume {
         id: Option<String>,
     },
@@ -896,7 +898,11 @@ pub static COMMAND: arguments::Command = arguments::Command::new("nanocode")
                 "Run one prompt without the terminal interface, streaming the reply to stdout and reasoning summaries and tool calls to stderr",
             )
             .groups(&[SESSION, ATTEMPTS, ESCALATION, EXEC_OUTPUT, GATEWAY, GOOGLE, REMOTE]),
-        arguments::Command::new("models").about("List models per harness with thinking levels and speed tiers"),
+        arguments::Command::new("models")
+            .about("List models per harness with thinking levels and speed tiers")
+            .groups(&[Group::new(&[Argument::flag("all")
+                .long("all")
+                .help("Include pay-per-token models available through Tempo ID")])]),
         arguments::Command::new("resume")
             .about("Resume a saved session by id or name; without one, pick one interactively")
             .groups(&[Group::named(
@@ -952,7 +958,9 @@ impl Command {
             "sessions" => Self::Sessions(SessionsArgs::from_matches(matches)),
             "log" => Self::Log(LogArgs::from_matches(matches)),
             "exec" => Self::Exec(SessionArgs::from_matches(matches)),
-            "models" => Self::Models,
+            "models" => Self::Models {
+                all: matches.flag("all"),
+            },
             "resume" => Self::Resume {
                 id: matches.text("id"),
             },

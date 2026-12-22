@@ -90,7 +90,7 @@ const TELEMETRY_SHUTDOWN: std::time::Duration = std::time::Duration::from_millis
 
 fn session_gateway(cli: &Cli) -> Option<GatewayArgs> {
     match &cli.command {
-        None | Some(Command::Models | Command::Resume { .. } | Command::Default { .. }) => {
+        None | Some(Command::Models { .. } | Command::Resume { .. } | Command::Default { .. }) => {
             Some(cli.session.gateway.clone())
         }
         Some(Command::Exec(args)) => Some(args.clone().or(cli.session.clone()).gateway),
@@ -142,7 +142,7 @@ fn telemetry(
                 | Command::Hand(_)
                 | Command::Sessions(_)
                 | Command::Log(_)
-                | Command::Models
+                | Command::Models { .. }
                 | Command::Default { .. }
         )
     ) && !is_cua(cli);
@@ -463,7 +463,7 @@ fn start<const EXEC: bool>(clients: ModelClients) -> ExitCode {
                 on_worker(list_sessions(args)).await
             }
             Some(Command::Log(args)) => on_worker(run_log(args, cli.session.home)).await,
-            Some(Command::Models) => print_models(&clients).await,
+            Some(Command::Models { all }) => print_models(&clients, all).await,
             Some(Command::Default { words }) => match host::home_dir(cli.session.home.as_deref()) {
                 Ok(home) => defaults::command(words, clients, home).await,
                 Err(error) => Err(error),
@@ -972,12 +972,13 @@ fn unless_closed(printed: std::io::Result<()>) -> std::io::Result<()> {
     }
 }
 
-async fn print_models(clients: &ModelClients) -> Result<()> {
-    if let Some(tempo) = clients.tempo_models() {
-        tempo.load().await;
-    }
+async fn print_models(clients: &ModelClients, all: bool) -> Result<()> {
     let listed = clients.listed().await;
-    let groups = models::catalog(clients);
+    let mut groups = models::catalog(clients);
+    if all && let Some(tempo) = clients.tempo_models() {
+        tempo.load().await;
+        groups.extend(models::tempo_catalog(tempo));
+    }
     let width = groups
         .iter()
         .flat_map(|group| &group.models)
@@ -1014,7 +1015,15 @@ async fn print_models(clients: &ModelClients) -> Result<()> {
         }
         Ok(())
     });
-    unless_closed(printed.and_then(|()| out.flush()))?;
+    unless_closed(printed.and_then(|()| {
+        if !all && clients.tempo_models().is_some() {
+            writeln!(
+                out,
+                "Run 'nanocode models --all' to include paid Tempo models."
+            )?;
+        }
+        out.flush()
+    }))?;
     listed
 }
 

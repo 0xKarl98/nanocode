@@ -1333,7 +1333,7 @@ fn unknown_model(value: &str, clients: &ModelClients) -> Error {
         .map(|(_, model, _)| model.to_string())
         .collect::<Vec<_>>()
         .join(", ");
-    format!("unknown model {value:?}; known models: {known}; models the Tempo gateway serves are named {}<model> ('nanocode models' lists them)", Tempo::PREFIX).into()
+    format!("unknown model {value:?}; known models: {known}; models the Tempo gateway serves are named {}<model> ('nanocode models --all' lists them)", Tempo::PREFIX).into()
 }
 
 pub fn parse_thinking(value: &str) -> Result<Thinking> {

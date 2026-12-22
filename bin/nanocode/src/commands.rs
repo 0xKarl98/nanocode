@@ -2,7 +2,7 @@ pub const COMMANDS: [(&str, &str, &str); 56] = [
     (
         "/model",
         "[model]",
-        "choose the model, thinking and speed for a new thread; tempo/<model> runs on the Tempo gateway; /default saves the selection for future launches",
+        "choose a model, thinking and speed for a new thread · /model tempo/ browses paid models · /default saves the selection",
     ),
     (
         "/harness",
@@ -213,8 +213,9 @@ pub const COMMANDS: [(&str, &str, &str); 56] = [
     ("/exit", "", "exit nanocode (alias of /quit)"),
 ];
 
-pub const ALIASES: [(&str, &str); 11] = [
+pub const ALIASES: [(&str, &str); 12] = [
     ("/m", "/model"),
+    ("/models", "/model"),
     ("/reasoning", "/thinking"),
     ("/tier", "/fast"),
     ("/defaults", "/default"),
@@ -486,23 +487,12 @@ impl App {
     fn argument_words(
         &self,
         command: &str,
+        partial: &str,
         extra: Option<(&'static str, &'static str)>,
     ) -> Vec<(String, String)> {
         let capabilities = self.model.capabilities(nanocode::ModelTransport::Native);
         match command {
-            "/model" => crate::models::catalog(&self.host.config.clients)
-                .into_iter()
-                .flat_map(|group| group.models)
-                .map(|(route, model, about)| {
-                    let name = model.display_name();
-                    let detail = if name == model.as_str() {
-                        about.unwrap_or_default()
-                    } else {
-                        name.to_owned()
-                    };
-                    (route.label(&model), detail)
-                })
-                .collect(),
+            "/model" => crate::models::completions(&self.host.config.clients, partial),
             "/thinking" | "/effort" => capabilities
                 .thinking()
                 .map(|thinking| {
@@ -544,7 +534,7 @@ impl App {
         if partial.contains(' ') {
             return None;
         }
-        let words = self.argument_words(canonical(name), extra);
+        let words = self.argument_words(canonical(name), partial, extra);
         let candidates = ranked(
             partial,
             words.iter().map(|(word, detail)| {
