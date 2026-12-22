@@ -174,6 +174,12 @@ impl Completion {
     }
 }
 
+pub(super) struct UnstartedState {
+    pub(super) runtime: durable::Unstarted,
+    pub(super) start: bool,
+    pub(super) usage: AgentUsage,
+}
+
 pub(super) struct UnstartedChild {
     pub(super) _claim: Claimed,
     pub(super) descriptor: AgentDescriptor,
@@ -3928,7 +3934,7 @@ impl Registry {
             return;
         };
         let root = root_session_id.to_owned();
-        let Some((session_id, status, revision)) = self
+        let Some((session_id, status, revision, usage)) = self
             .state
             .call(move |state| {
                 let session = state.scopes.get(&root)?.sessions.get(&id)?;
@@ -3943,6 +3949,7 @@ impl Registry {
                         session.descriptor.session_id.clone(),
                         session.status.clone(),
                         session.settled_revision?,
+                        session.usage.clone(),
                     ))
                 })
                 .flatten()
@@ -3951,13 +3958,14 @@ impl Registry {
         else {
             return;
         };
-        if !self.facts_is_remote(&session_id) {
+        let status = self.facts_is_remote(&session_id).then_some(&status);
+        if status.is_none() && usage.is_empty() {
             return;
         }
         if let Err(error) =
-            crate::facts::record_settled(&*host.logs, &session_id, revision, &status).await
+            crate::facts::record_settled(&*host.logs, &session_id, revision, status, usage).await
         {
-            nanocode_trace::warn!(%error, %root_session_id, "could not record a settled subagent's status");
+            nanocode_trace::warn!(%error, %root_session_id, "could not record a settled subagent");
         }
     }
 
@@ -6725,9 +6733,13 @@ impl Registry {
         host_context: Option<Arc<str>>,
         contract: OutputContract,
         spawned: Option<durable::Spawned>,
-        unstarted: durable::Unstarted,
-        start: bool,
+        unstarted: UnstartedState,
     ) -> std::io::Result<()> {
+        let UnstartedState {
+            runtime,
+            start,
+            usage,
+        } = unstarted;
         let id = descriptor.id;
         let child_session_id = descriptor.session_id.clone();
         let root = root_session_id.clone();
@@ -6739,12 +6751,13 @@ impl Registry {
                     host_context,
                     AgentStatus::Pending,
                     contract,
-                    StoredRuntime::Unstarted(Arc::new(unstarted)),
+                    StoredRuntime::Unstarted(Arc::new(runtime)),
                     0,
                     None,
                 );
                 session.announce = false;
                 session.spawned = spawned;
+                session.usage = usage;
                 let (id, session_id) = (descriptor.id, descriptor.session_id);
                 state.insert(root, id, session_id, session)
             })
