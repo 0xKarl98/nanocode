@@ -298,6 +298,9 @@ pub(super) async fn begin_shutdown(
             Command::SideQuestion { result, .. } => {
                 drop(result.send(Err(NanocodeError::AgentStopped)));
             }
+            Command::GenerateTitle { result, .. } => {
+                drop(result.send(Err(NanocodeError::AgentStopped)));
+            }
             Command::WithdrawSteer { result, .. } => {
                 drop(result.send(Err(NanocodeError::AgentStopped)));
             }
@@ -430,6 +433,36 @@ fn spawn_side_question(
     });
     if let Err(error) = crate::agent::executor::spawn_driver(Box::pin(task)) {
         nanocode_trace::warn!(target: "nanocode", %error, "side question could not start");
+    }
+}
+
+fn spawn_title(
+    spawner: &BranchSpawner,
+    session_id: &str,
+    content: String,
+    model: Model,
+    result: oneshot::Sender<Result<Option<String>>>,
+) {
+    let config = ModelConfig::clone(&spawner.config);
+    let service_factory = spawner.service_factory.clone();
+    let provider_session_id = Arc::clone(&spawner.provider_session_id);
+    let origin = crate::client::transport::layer::origin::Origin {
+        context: spawner.host_context.as_ref().map(Arc::clone),
+        session: Some(Arc::from(session_id)),
+    };
+    let task = origin.scope(async move {
+        let outcome = crate::model::run::generate_title(
+            config,
+            |config| service_factory(config),
+            &provider_session_id,
+            model,
+            &content,
+        )
+        .await;
+        drop(result.send(outcome));
+    });
+    if let Err(error) = crate::agent::executor::spawn_driver(Box::pin(task)) {
+        nanocode_trace::warn!(target: "nanocode", %error, "session title could not start");
     }
 }
 
@@ -656,6 +689,13 @@ pub(super) fn handle_idle_command(
         }
         Command::SideQuestion { question, result } => {
             spawn_side_question(latest, spawner, defaults, session_id, question, result);
+        }
+        Command::GenerateTitle {
+            content,
+            model,
+            result,
+        } => {
+            spawn_title(spawner, session_id, content, model, result);
         }
         Command::WithdrawSteer { result, .. } => {
             drop(result.send(Ok(false)));

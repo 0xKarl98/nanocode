@@ -986,7 +986,7 @@ impl AgentDriver {
                                         Some(Command::SteerWithId { result, .. } | Command::Steer { result, .. }) => {
                                             drop(result.send(Err(NanocodeError::TurnNotSteerable)));
                                         }
-                                        Some(command @ Command::SideQuestion { .. }) => {
+                                        Some(command @ (Command::SideQuestion { .. } | Command::GenerateTitle { .. })) => {
                                             handle_idle_command(
                                                 command,
                                                 latest_fork_checkpoint.as_ref(),
@@ -1843,7 +1843,7 @@ impl AgentDriver {
                                     &self.execution,
                                 );
                             }
-                            Some(command @ (Command::ChildSnapshot { .. } | Command::Fork { .. } | Command::Spawn { .. } | Command::SpawnBatch { .. })) => {
+                            Some(command @ (Command::ChildSnapshot { .. } | Command::Fork { .. } | Command::Spawn { .. } | Command::SpawnBatch { .. } | Command::GenerateTitle { .. })) => {
                                 if let Some(snapshot) =
                                     fork_snapshot_rx.borrow_and_update().clone()
                                 {

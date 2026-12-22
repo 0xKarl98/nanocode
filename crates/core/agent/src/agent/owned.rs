@@ -444,8 +444,12 @@ impl LifecycleBackend for Owned {
             None => self.0.backend().set_title(title),
         }
     }
-    fn generate_title(&self, prompt: String) -> BackendFuture<Result<Option<String>>> {
-        self.0.backend().generate_title(prompt)
+    fn generate_title(
+        &self,
+        content: String,
+        model: crate::ModelSelection,
+    ) -> BackendFuture<Result<Option<String>>> {
+        self.0.backend().generate_title(content, model)
     }
     fn reopen(
         &self,

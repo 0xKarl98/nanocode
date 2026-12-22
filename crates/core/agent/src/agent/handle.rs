@@ -887,14 +887,19 @@ impl Agent {
         }
     }
 
-    pub async fn generate_title(&self, prompt: impl Into<String>) -> Result<Option<String>> {
-        let prompt = prompt.into();
-        if prompt.trim().is_empty() {
+    pub async fn generate_title(
+        &self,
+        content: impl Into<String>,
+        model: crate::ModelSelection,
+    ) -> Result<Option<String>> {
+        let content = content.into();
+        if content.trim().is_empty() {
             return Err(NanocodeError::InvalidRequest(
                 "a title prompt must not be empty".to_owned(),
             ));
         }
-        self.backend.generate_title(prompt).await
+        model.validate()?;
+        self.backend.generate_title(content, model).await
     }
 
     #[doc(hidden)]

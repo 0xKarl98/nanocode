@@ -606,7 +606,11 @@ pub trait LifecycleBackend: Send + Sync + 'static {
         unsupported("side_question")
     }
 
-    fn generate_title(&self, _prompt: String) -> BackendFuture<Result<Option<String>>> {
+    fn generate_title(
+        &self,
+        _content: String,
+        _model: crate::ModelSelection,
+    ) -> BackendFuture<Result<Option<String>>> {
         unsupported("title_generation")
     }
 

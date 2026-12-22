@@ -8595,9 +8595,13 @@ impl LifecycleBackend for Driver {
         let state = self.state.clone();
         Box::pin(async move { state.side_question(question).await })
     }
-    fn generate_title(&self, prompt: String) -> BackendFuture<Result<Option<String>>> {
+    fn generate_title(
+        &self,
+        content: String,
+        model: nanocode_agent_core::ModelSelection,
+    ) -> BackendFuture<Result<Option<String>>> {
         let state = self.state.clone();
-        Box::pin(async move { state.generate_title(prompt).await })
+        Box::pin(async move { state.generate_title(content, model).await })
     }
     fn transcript(&self) -> BackendFuture<Result<Vec<nanocode_agent_core::input::PromptMessage>>> {
         let state = self.state.clone();
