@@ -1032,6 +1032,7 @@ pub(crate) async fn reopened_facts(
                         "subagent {} was forked, but its first turn was never recorded, so the history it inherited is lost; fork it again",
                         child.of.agent_id
                     ),
+                    resume,
                 )
                 .await;
             continue;
@@ -1041,7 +1042,9 @@ pub(crate) async fn reopened_facts(
             start_unstarted(registry, root_session_id, child.of.agent_id, capacity).await;
         }
         if cut {
-            registry.facts_cut(root_session_id, child.of.agent_id).await;
+            registry
+                .facts_cut(root_session_id, child.of.agent_id, resume)
+                .await;
         }
         if settled {
             registry
@@ -1515,6 +1518,7 @@ pub(super) fn start_unstarted<'a>(
                     root_session_id,
                     id,
                     format!("subagent {id} could not start: {error}"),
+                    true,
                 )
                 .await;
         }

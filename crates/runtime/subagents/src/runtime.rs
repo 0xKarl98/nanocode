@@ -1569,6 +1569,15 @@ enum OrderedJob {
     },
 }
 
+impl OrderedJob {
+    fn notification(status: AgentStatus, completion: Option<u64>) -> Self {
+        match completion {
+            Some(revision) => Self::Completion { status, revision },
+            None => Self::Status(status),
+        }
+    }
+}
+
 const fn settled_update(id: AgentId, status: AgentStatus, completion: Option<u64>) -> AgentUpdate {
     match completion {
         Some(revision) => AgentUpdate::Completion {
@@ -3958,12 +3967,16 @@ impl Registry {
         else {
             return;
         };
-        let status = self.facts_is_remote(&session_id).then_some(&status);
-        if status.is_none() && usage.is_empty() {
-            return;
-        }
-        if let Err(error) =
-            crate::facts::record_settled(&*host.logs, &session_id, revision, status, usage).await
+        let local = !self.facts_is_remote(&session_id);
+        if let Err(error) = crate::facts::record_settled(
+            &*host.logs,
+            &session_id,
+            revision,
+            Some(&status),
+            usage,
+            local,
+        )
+        .await
         {
             nanocode_trace::warn!(%error, %root_session_id, "could not record a settled subagent");
         }
@@ -4101,7 +4114,7 @@ impl Registry {
         });
     }
 
-    pub(crate) async fn facts_cut(&self, root_session_id: &str, id: AgentId) {
+    pub(crate) async fn facts_cut(&self, root_session_id: &str, id: AgentId, persist: bool) {
         let root = root_session_id.to_owned();
         let held = self
             .state
@@ -4124,8 +4137,17 @@ impl Registry {
                 Some((id, completion, Arc::clone(&session.marks)))
             })
             .await;
-        if let Some(held) = held {
-            self.settle_held(root_session_id, vec![held]);
+        if let Some((id, completion, lane)) = held {
+            if persist {
+                self.settle_held(root_session_id, vec![(id, completion, lane)]);
+            } else {
+                self.enqueue_status(
+                    root_session_id,
+                    id,
+                    lane,
+                    OrderedJob::notification(AgentStatus::Interrupted, completion),
+                );
+            }
         }
         self.changed();
     }
@@ -6923,7 +6945,13 @@ impl Registry {
         .await
     }
 
-    pub(super) async fn fail_unstarted(&self, root_session_id: &str, id: AgentId, error: String) {
+    pub(super) async fn fail_unstarted(
+        &self,
+        root_session_id: &str,
+        id: AgentId,
+        error: String,
+        persist: bool,
+    ) {
         let root = root_session_id.to_owned();
         let settled = self.state.call(move |state| {
             let session = state
@@ -6956,16 +6984,16 @@ impl Registry {
         let Some((status, completion, harness, lane)) = settled.await else {
             return;
         };
-        self.enqueue_status(
-            root_session_id,
-            id,
-            lane,
+        let job = if persist {
             OrderedJob::Settle {
                 status,
                 completion,
                 harness,
-            },
-        );
+            }
+        } else {
+            OrderedJob::notification(status, completion)
+        };
+        self.enqueue_status(root_session_id, id, lane, job);
         self.changed();
     }
 

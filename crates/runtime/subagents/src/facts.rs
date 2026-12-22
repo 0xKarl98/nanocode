@@ -233,6 +233,8 @@ struct SettledRecord {
     status: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "AgentUsage::is_empty")]
     usage: AgentUsage,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    local: bool,
 }
 
 pub(crate) async fn record_settled(
@@ -241,6 +243,7 @@ pub(crate) async fn record_settled(
     revision: u64,
     status: Option<&crate::AgentStatus>,
     usage: AgentUsage,
+    local: bool,
 ) -> Result<(), StoreError> {
     let turn = if status.is_some() {
         format!(
@@ -258,6 +261,7 @@ pub(crate) async fn record_settled(
         revision,
         status,
         usage,
+        local,
     })?;
     append_once(logs, child, &turn, value).await
 }
@@ -781,7 +785,6 @@ fn merge_remote(
 ) -> Result<(), StoreError> {
     let mut answers = Vec::new();
     let mut has_remote_facts = false;
-    let mut usage_only = false;
     let settled_prefix = format!("{REMOTE_CALLS}:settled:");
     let dispatched_prefix = format!("{REMOTE_CALLS}:dispatched:");
     let dropped_prefix = format!("{REMOTE_CALLS}:dropped:");
@@ -818,10 +821,9 @@ fn merge_remote(
                 session.usage = settled.usage;
             }
             let Some(status) = settled.status else {
-                usage_only = true;
                 continue;
             };
-            has_remote_facts = true;
+            has_remote_facts |= !settled.local;
             if session
                 .settled
                 .as_ref()
@@ -841,7 +843,7 @@ fn merge_remote(
             _ => {}
         }
     }
-    if has_remote_facts || !usage_only {
+    if has_remote_facts {
         tree.remote.insert(state.to_owned());
     }
     for (id, output, revision) in answers {
