@@ -10,6 +10,7 @@ pub enum Mutation {
     PromptCacheRetentionDropped,
     PromptCacheTtlDropped,
     CheckpointMissingNoFallback,
+    CheckpointMissingReusesSocket,
     StoreFalseKeepsContinuation,
     UnsortedToolSchemaKeys,
     ChatCompactionRewritesSystem,

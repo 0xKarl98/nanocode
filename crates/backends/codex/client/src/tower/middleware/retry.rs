@@ -320,7 +320,12 @@ impl ResponsesRetryPolicy {
                 error_class,
                 delay_ns: duration_ns(delay),
                 server_requested_delay: advice.is_some_and(|advice| advice.server_delay.is_some()),
-                opens_new_socket: !checkpoint_missing,
+                opens_new_socket: self.standard_transport.is_some_and(|transport| {
+                    matches!(
+                        request.effective_transport(transport),
+                        ResponsesTransport::WebSocket
+                    )
+                }),
                 replay_mode: "full_history",
                 connection_generation: failure.connection_generation,
                 error: &message,

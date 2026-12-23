@@ -58,6 +58,7 @@ pub enum ColdResumeWireMutation {
     CodexContinuationUnrestored,
     CodexFactsCacheKeyUnrestored,
     CodexCheckpointMissingNoFallback,
+    CodexCheckpointMissingReusesSocket,
     PiCacheStateUnrestored,
     PreloadedToolsUnbound,
     ClaudeCompactionWithoutTemplate,
@@ -76,6 +77,9 @@ impl ColdResumeWireMutation {
             "codex_continuation_unrestored" => Some(Self::CodexContinuationUnrestored),
             "codex_facts_cache_key_unrestored" => Some(Self::CodexFactsCacheKeyUnrestored),
             "codex_checkpoint_missing_no_fallback" => Some(Self::CodexCheckpointMissingNoFallback),
+            "codex_checkpoint_missing_reuses_socket" => {
+                Some(Self::CodexCheckpointMissingReusesSocket)
+            }
             "pi_cache_state_unrestored" => Some(Self::PiCacheStateUnrestored),
             "gates_preloaded_tools_unbound" => Some(Self::PreloadedToolsUnbound),
             _ => None,
@@ -93,6 +97,7 @@ impl ColdResumeWireMutation {
             Self::CodexContinuationUnrestored => "codex_continuation_unrestored",
             Self::CodexFactsCacheKeyUnrestored => "codex_facts_cache_key_unrestored",
             Self::CodexCheckpointMissingNoFallback => "codex_checkpoint_missing_no_fallback",
+            Self::CodexCheckpointMissingReusesSocket => "codex_checkpoint_missing_reuses_socket",
             Self::PiCacheStateUnrestored => "pi_cache_state_unrestored",
             Self::PreloadedToolsUnbound => "gates_preloaded_tools_unbound",
         }
@@ -103,7 +108,8 @@ impl ColdResumeWireMutation {
             "none|claude_folded_cache_one_hour_dropped|claude_folded_date_refreshed|",
             "codex_store_false_keeps_continuation|codex_continuation_unrestored|",
             "codex_facts_cache_key_unrestored|codex_checkpoint_missing_no_fallback|",
-            "pi_cache_state_unrestored|gates_preloaded_tools_unbound|",
+            "codex_checkpoint_missing_reuses_socket|pi_cache_state_unrestored|",
+            "gates_preloaded_tools_unbound|",
             "claude_compaction_without_template|codex_compaction_without_template"
         )
         .to_owned()
@@ -170,6 +176,9 @@ fn apply_mutation(mutation: ColdResumeWireMutation) {
         }
         ColdResumeWireMutation::CodexCheckpointMissingNoFallback => {
             nanocode_backend_codex::client::sim::Mutation::CheckpointMissingNoFallback
+        }
+        ColdResumeWireMutation::CodexCheckpointMissingReusesSocket => {
+            nanocode_backend_codex::client::sim::Mutation::CheckpointMissingReusesSocket
         }
         _ => nanocode_backend_codex::client::sim::Mutation::None,
     });
@@ -2298,6 +2307,33 @@ async fn check_inherited_compaction(seed: u64, codex: bool) -> Result<(), String
     }
 }
 
+fn check_checkpoint_missing_reconnects() -> Result<(), String> {
+    use nanocode_backend_codex::client::{ResponsesError, ResponsesService, ResponsesTransport};
+
+    for (transport, expected) in [
+        (ResponsesTransport::WebSocket, true),
+        (ResponsesTransport::Https, false),
+    ] {
+        let error = ResponsesError::Api {
+            event: json!({
+                "type": "error",
+                "error": {
+                    "type": "invalid_request_error",
+                    "message": "Invalid `previous_response_id`."
+                }
+            })
+            .to_string(),
+            retry_after: None,
+        };
+        if ResponsesService::reconnects_after_failure_for_sim(transport, error) != expected {
+            return Err(format!(
+                "invalid previous_response_id: unexpected reconnect for {transport}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn run_seed(
     seed: u64,
     mutation: ColdResumeWireMutation,
@@ -2327,6 +2363,7 @@ fn run_seed(
                 digest = fnv(digest, &d2.to_le_bytes());
                 let d3 = check_codex_stateful(seed, &mut stats).await?;
                 digest = fnv(digest, &d3.to_le_bytes());
+                check_checkpoint_missing_reconnects()?;
                 let d4 = check_antigravity(seed, &mut stats).await?;
                 digest = fnv(digest, &d4.to_le_bytes());
                 let d5 = check_pi(seed, &mut stats).await?;
