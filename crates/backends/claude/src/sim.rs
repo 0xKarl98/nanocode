@@ -108,6 +108,8 @@ pub enum Mutation {
     SubscriptionDropsDefaultOneHourCache,
     HostReadPdfDropped,
     CompactionDropsSteer,
+    ArchivalImageRefused,
+    SeededHistoryRefused,
 }
 
 static MUTATION: AtomicU8 = AtomicU8::new(Mutation::None as u8);

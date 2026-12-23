@@ -249,6 +249,102 @@ fn image_type(bytes: &[u8]) -> Result<&'static str> {
     }
 }
 
+fn checked_data(data: &str, limit: usize) -> Result<(&str, &str, usize)> {
+    let (header, data) = data
+        .split_once(',')
+        .ok_or_else(|| invalid("invalid Claude image data URL"))?;
+    let media_type = header
+        .strip_suffix(";base64")
+        .ok_or_else(|| invalid("Claude image data URL must use base64"))?;
+    let size = checked_media(media_type, data, limit)?;
+    Ok((media_type, data, size))
+}
+
+fn checked_media(media_type: &str, data: &str, limit: usize) -> Result<usize> {
+    if !matches!(
+        media_type,
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+    ) {
+        return Err(invalid("unsupported Claude image media type"));
+    }
+    let bytes = STANDARD
+        .decode(data)
+        .map_err(|_| invalid("invalid Claude image base64"))?;
+    if bytes.is_empty() || bytes.len() > limit {
+        return Err(invalid("Claude image must contain 1 byte through 5 MiB"));
+    }
+    if image_type(&bytes)? != media_type {
+        return Err(invalid("Claude image media type does not match its bytes"));
+    }
+    Ok(bytes.len())
+}
+
+pub(crate) fn archival_image(prompt: &Prompt) -> bool {
+    let PromptInput::Content(items) = &prompt.instruction else {
+        return false;
+    };
+    if !prompt.transcript().is_empty() || items.len() > 100 {
+        return false;
+    }
+    let mut found = false;
+    let mut images = 0;
+    let mut remaining = MAX_TOTAL_BYTES;
+    for item in items {
+        match item {
+            UserInput::Text { .. } => {}
+            UserInput::Image { image_url, .. } if images < MAX_IMAGES => {
+                let Some(data) = image_url.strip_prefix("data:") else {
+                    return false;
+                };
+                if image_url.len() > remaining.div_ceil(3) * 4 + 64 {
+                    return false;
+                }
+                let Ok((_, _, size)) = checked_data(data, remaining) else {
+                    return false;
+                };
+                images += 1;
+                remaining -= size;
+                found |= size > MAX_IMAGE_BYTES;
+            }
+            _ => return false,
+        }
+    }
+    found
+}
+
+pub(crate) fn independent_context(messages: &[Message]) -> bool {
+    let mut images = 0;
+    let mut remaining = MAX_TOTAL_BYTES;
+    !messages.is_empty()
+        && messages.iter().all(|message| {
+            message.role == Role::User
+                && !message.content.is_empty()
+                && message.content.iter().all(|block| match block {
+                    ContentBlock::Text { .. } => true,
+                    ContentBlock::Image { source, .. }
+                        if images < MAX_IMAGES && source["type"] == "base64" =>
+                    {
+                        let (Some(media), Some(data)) =
+                            (source["media_type"].as_str(), source["data"].as_str())
+                        else {
+                            return false;
+                        };
+                        let limit = remaining.min(MAX_IMAGE_BYTES);
+                        if data.len() > limit.div_ceil(3) * 4 {
+                            return false;
+                        }
+                        let Ok(size) = checked_media(media, data, limit) else {
+                            return false;
+                        };
+                        images += 1;
+                        remaining -= size;
+                        true
+                    }
+                    _ => false,
+                })
+        })
+}
+
 pub(crate) fn image_source(value: &str) -> Result<(serde_json::Value, usize)> {
     if BlobUrl::is_blob_url(value) {
         return Ok((json!({"type":"url","url":value}), 0));
@@ -257,30 +353,10 @@ pub(crate) fn image_source(value: &str) -> Result<(serde_json::Value, usize)> {
         if value.len() > MAX_IMAGE_BYTES.div_ceil(3) * 4 + 64 {
             return Err(invalid("Claude image exceeds 5 MiB"));
         }
-        let (header, data) = data
-            .split_once(',')
-            .ok_or_else(|| invalid("invalid Claude image data URL"))?;
-        let media_type = header
-            .strip_suffix(";base64")
-            .ok_or_else(|| invalid("Claude image data URL must use base64"))?;
-        if !matches!(
-            media_type,
-            "image/png" | "image/jpeg" | "image/gif" | "image/webp"
-        ) {
-            return Err(invalid("unsupported Claude image media type"));
-        }
-        let bytes = STANDARD
-            .decode(data)
-            .map_err(|_| invalid("invalid Claude image base64"))?;
-        if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
-            return Err(invalid("Claude image must contain 1 byte through 5 MiB"));
-        }
-        if image_type(&bytes)? != media_type {
-            return Err(invalid("Claude image media type does not match its bytes"));
-        }
+        let (media_type, data, size) = checked_data(data, MAX_IMAGE_BYTES)?;
         Ok((
             json!({"type":"base64","media_type":media_type,"data":data}),
-            bytes.len(),
+            size,
         ))
     } else {
         if value

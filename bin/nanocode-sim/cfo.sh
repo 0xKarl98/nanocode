@@ -658,6 +658,9 @@ default_table='
 1 canary_formats_state_format_forgotten canary:8 --scenario formats --mutation state_format_forgotten
 1 canary_formats_migration_reordered canary:8 --scenario formats --mutation migration_reordered
 1 canary_formats_gate_version_forgotten canary:8 --scenario formats --mutation gate_version_forgotten
+1 canary_formats_claude_archival_image_refused canary:8 --scenario formats --mutation claude_archival_image_refused
+1 canary_formats_claude_seeded_history_refused canary:8 --scenario formats --mutation claude_seeded_history_refused
+1 canary_formats_archival_pending_forgotten canary:8 --scenario formats --mutation archival_pending_forgotten
 1 canary_memory_step_transient_alloc canary:8:8 --scenario memory --mutation step_transient_alloc
 1 canary_memory_budget_overrun canary:1:1 --scenario memory --mutation budget_overrun
 1 canary_memory_buffer_request_body canary:1:1 --scenario memory --mutation buffer_request_body
