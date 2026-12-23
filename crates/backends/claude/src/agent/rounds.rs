@@ -113,6 +113,7 @@ pub(super) fn run_rounds<'a>(
         let mut consecutive_empty_pause_turns: u32 = 0;
         for index in cursor.index..u32::MAX {
             let replaying_boundary = cursor.recovered_code_index == Some(index);
+            let unsent_from = pending.len();
             if state
                 .consume_steering(request, &mut cursor, &mut pending, replaying_boundary)
                 .await?
@@ -138,6 +139,11 @@ pub(super) fn run_rounds<'a>(
                 && !conversation.messages.is_empty()
                 && conversation.active_context_tokens >= cursor.threshold
             {
+                let steered = if crate::sim::mutated(crate::sim::Mutation::CompactionDropsSteer) {
+                    Vec::new()
+                } else {
+                    pending[unsent_from..].to_vec()
+                };
                 state.flush_journal(journal).await?;
                 add_usage(
                     usage,
@@ -153,6 +159,7 @@ pub(super) fn run_rounds<'a>(
                 );
                 state.load_all(&[&conversation.messages]).await?;
                 pending = conversation.packed_messages();
+                pending.extend(steered);
                 pending.extend(state.tool_changes(&pending));
                 previous_message_id = conversation.previous_message_id.clone();
                 state.retain_pending(&mut cursor, &pending);

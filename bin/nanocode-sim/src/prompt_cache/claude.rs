@@ -2137,6 +2137,156 @@ fn check_compaction_effort_updates(
     Ok(())
 }
 
+// 13b. claude_compaction_drops_steer (CompactionDropsSteer)
+fn check_compaction_keeps_steer(
+    seed: u64,
+    stats: &mut PromptCacheStats,
+    digest: &mut u64,
+) -> Result<(), String> {
+    let clock = Clock::new();
+    let steer = format!("STEERMARK keep the second ledger {seed}");
+
+    let wires = run_sync(seed, "claude_compaction_steer", &clock, {
+        let clock = Arc::clone(&clock);
+        let steer = steer.clone();
+        async move {
+            let calls = Arc::new(AtomicU64::new(0));
+            let transport = MockTransport::dynamic(&clock, move |idx, req| {
+                let parsed: Value = serde_json::from_str(&req.body).unwrap_or(Value::Null);
+                if parsed.get("compaction").is_some() {
+                    return ScriptedReply::Sse {
+                        status: 400,
+                        body: json!({
+                            "type": "error",
+                            "error": {
+                                "type": "invalid_request_error",
+                                "message": "compaction parameter is not supported"
+                            }
+                        })
+                        .to_string(),
+                    };
+                }
+                match calls.fetch_add(1, Ordering::AcqRel) {
+                    0 => ScriptedReply::Sse {
+                        status: 200,
+                        body: sse_tool_use(
+                            "msg_cs_1",
+                            MODEL_OPUS,
+                            None,
+                            "toolu_cs_hold",
+                            "hold",
+                            &json!({}),
+                        )
+                        .replace("\"input_tokens\":180", "\"input_tokens\":18500"),
+                    },
+                    1 => ScriptedReply::Sse {
+                        status: 200,
+                        body: sse_text(
+                            "msg_cs_compact",
+                            MODEL_OPUS,
+                            "<summary>compacted history</summary>",
+                            18_600,
+                            40,
+                        ),
+                    },
+                    _ => ScriptedReply::Sse {
+                        status: 200,
+                        body: sse_text(&format!("msg_cs_{idx}"), MODEL_OPUS, "cs_ok", 600, 20),
+                    },
+                }
+            });
+
+            let entered = Arc::new(nanocode_sync::Signal::new());
+            let release = Arc::new(nanocode_sync::Signal::new());
+            let def = ToolDefinition {
+                name: "hold".into(),
+                description: "waits until released".into(),
+                input_schema: json!({ "type": "object" }).into(),
+                strict: None,
+                defer_loading: false,
+                cache_control: None,
+            };
+            let (agent, _events) = Claude::builder(
+                sim_client(Arc::clone(&transport), "http://claude.sim")?,
+                MODEL_OPUS,
+            )
+            .context_window_tokens(20_000)
+            .auto_compact_window_tokens(10_000)
+            .tools_factory({
+                let entered = Arc::clone(&entered);
+                let release = Arc::clone(&release);
+                move |_| {
+                    let entered = Arc::clone(&entered);
+                    let release = Arc::clone(&release);
+                    Ok(ClaudeTools::new().tool_with_context(
+                        def.clone(),
+                        move |_input: Value, _inv| {
+                            let entered = Arc::clone(&entered);
+                            let release = Arc::clone(&release);
+                            async move {
+                                entered.fire();
+                                release.wait().await;
+                                Ok(ClaudeToolReply::success(ToolResultContent::Text(
+                                    "held".to_owned(),
+                                )))
+                            }
+                        },
+                    ))
+                }
+            })
+            .build()
+            .map_err(|err| format!("build compaction steer agent: {err}"))?;
+
+            let turn = agent
+                .prompt(PromptRequest::new(format!("cs1-{seed}")))
+                .await
+                .map_err(|err| format!("prompt submit failed: {err}"))?;
+            entered.wait().await;
+            turn.control()
+                .steer(steer.as_str())
+                .await
+                .map_err(|err| format!("steer during hold: {err}"))?;
+            release.fire();
+            turn.result()
+                .await
+                .map_err(|err| format!("prompt turn failed: {err}"))?;
+
+            Ok(transport.captured())
+        }
+    })?;
+
+    let parsed: Vec<Value> = wires
+        .iter()
+        .filter_map(|w| parse_wire(&w.body, "cs_req").ok())
+        .filter(|v| v.get("compaction").is_none())
+        .collect();
+    let compacted = parsed
+        .iter()
+        .position(|v| {
+            messages_contain_text(v, "summary") && messages_contain_text(v, &format!("cs1-{seed}"))
+        })
+        .ok_or_else(|| {
+            format!(
+                "claude_compaction_steer: did not observe an in-turn compaction request (captured {} requests)",
+                wires.len()
+            )
+        })?;
+    let after = parsed.get(compacted + 1).ok_or_else(|| {
+        "claude_compaction_steer: the turn sent no request after compacting".to_owned()
+    })?;
+    if !messages_contain_text(after, &steer) {
+        return Err(
+            "claude_compaction_drops_steer: a steer read at the compaction boundary is missing from the first request after compaction"
+                .to_owned(),
+        );
+    }
+
+    record_wires(digest, &wires);
+    stats.claude_checks += 1;
+    stats.compactions += 1;
+    Ok(())
+}
+
 // 14. claude_compaction_rewrites_cached_media (CompactionRewritesCachedMedia)
 fn check_compaction_cached_media(
     seed: u64,
@@ -2625,6 +2775,7 @@ pub fn run(
     check_openai_message_id_stability(seed, stats, digest)?;
     check_openai_fork_cache_key(seed, stats, digest)?;
     check_compaction_effort_updates(seed, stats, digest)?;
+    check_compaction_keeps_steer(seed, stats, digest)?;
     check_compaction_cached_media(seed, stats, digest)?;
     check_tool_schema_canonicalization(seed, stats, digest)?;
     check_blob_image_eviction(seed, stats, digest)?;
