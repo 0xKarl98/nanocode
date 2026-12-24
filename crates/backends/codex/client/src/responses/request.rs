@@ -1319,10 +1319,7 @@ impl RenderTemplate {
                 && retained.map_or(config.model_id_prefix.is_none(), |retained| {
                     retained.model_id_prefix.is_none()
                 }),
-            custom_tools_as_functions: config
-                .responses_gateway
-                .as_deref()
-                .is_some_and(|gateway| gateway.sends_custom_tools_as_functions(policy.model)),
+            custom_tools_as_functions: config.sends_custom_tools_as_functions(policy.model),
             strip_image_detail: matches!(
                 policy.model,
                 crate::client::Model::Sol

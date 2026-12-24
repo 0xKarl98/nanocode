@@ -544,7 +544,7 @@ impl ResponsesService {
             ResponsesAttemptKind::Generation => {
                 let mut output = stream::receive(
                     &mut stream::Primed::new(buffered, socket),
-                    request.freeform_calls(self.config.responses_gateway.as_deref()),
+                    request.freeform_calls(&self.config),
                     ResponsesTransport::WebSocket.as_str(),
                     &request.observer,
                     &credentials,

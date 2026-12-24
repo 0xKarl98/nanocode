@@ -50,10 +50,17 @@ pub struct ModelClients {
     mcp_servers: Vec<(String, nanocode::tools::mcp::McpServer)>,
     models: Option<Served>,
     custom_claude_endpoint: bool,
+    custom_openai: Option<CustomOpenAi>,
     unlisted: Option<nanocode::HarnessFamily>,
     tempo: Option<Tempo>,
     opencode_go: Option<OpenCodeGo>,
     openrouter: Option<OpenRouter>,
+}
+
+#[derive(Clone)]
+pub(crate) struct CustomOpenAi {
+    pub(crate) base_url: String,
+    pub(crate) api_key: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -364,6 +371,12 @@ impl ModelClients {
     #[must_use]
     pub(crate) const fn with_custom_claude_endpoint(mut self) -> Self {
         self.custom_claude_endpoint = true;
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn custom_openai(mut self, endpoint: CustomOpenAi) -> Self {
+        self.custom_openai = Some(endpoint);
         self
     }
 
@@ -1033,6 +1046,23 @@ impl Host {
                 Default::default(),
             ),
         });
+        let claude_custom = config
+            .clients
+            .custom_openai
+            .as_ref()
+            .filter(|_| !config.clients.has_custom_claude_endpoint())
+            .map(|endpoint| {
+                let url = format!("{}/responses", endpoint.base_url);
+                match &endpoint.api_key {
+                    Some(key) => ClaudeClient::with_api_key(url, key),
+                    None => ClaudeClient::with_auth_headers(
+                        ClaudeClient::http_client(),
+                        url,
+                        Default::default(),
+                    ),
+                }
+                .with_responses_api()
+            });
         let codex = CodexHarness::new(openai)
             .client_for(move |request| match route(request) {
                 Some(Route::Tempo) => tempo_openai.clone(),
@@ -1113,6 +1143,9 @@ impl Host {
             Some(Route::OpenCodeGo) => go_claude.clone(),
             Some(Route::OpenRouter) => openrouter_claude.clone(),
             Some(Route::Native) | None if request.model.is_openai_model() => claude_openai.clone(),
+            Some(Route::Native) | None if request.model.as_claude().is_none() => {
+                claude_custom.clone()
+            }
             _ => None,
         })
         .direct_subagents(config.subagents == Subagents::AllModels)
@@ -1149,6 +1182,13 @@ impl Host {
             })
         });
         let mut pi = nanocode::pi::PiHarness::new().headless(config.headless);
+        if let Some(endpoint) = &config.clients.custom_openai {
+            pi = pi.openai(nanocode::pi::OpenAiEndpoint {
+                base_url: endpoint.base_url.clone(),
+                api_key: endpoint.api_key.clone(),
+                ..Default::default()
+            });
+        }
         if let Some(tokens) = config.max_output_tokens {
             pi = pi.max_output_tokens(tokens);
         }
@@ -1421,7 +1461,7 @@ fn gate_extract(model: &ModelSelection) -> Result<std::sync::Arc<dyn nanocode::g
     let family = model.family();
     family_extract(&family).ok_or_else(|| {
         format!(
-            "sessions keep a gate log for Codex, Claude and Antigravity, and {} runs on {family}",
+            "sessions keep a gate log for Codex, Claude, Antigravity and Pi, and {} runs on {family}",
             model.as_str()
         )
         .into()
@@ -1456,6 +1496,9 @@ fn family_extract(
         )),
         family if family.as_str() == FAMILY => Some(std::sync::Arc::new(
             nanocode::gates::AntigravityExtract::new(Vec::new()),
+        )),
+        family if family.as_str() == nanocode::pi::FAMILY => Some(std::sync::Arc::new(
+            nanocode::gates::PiExtract::new(Vec::new()),
         )),
         _ => None,
     }

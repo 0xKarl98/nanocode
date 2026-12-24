@@ -205,7 +205,7 @@ async fn run_once(
             let call_index = required_call_index(request).map_err(|error| (error, None))?;
             let mut output = stream::receive(
                 &mut stream::Primed::new(buffered, &mut response),
-                request.freeform_calls(service.config.responses_gateway.as_deref()),
+                request.freeform_calls(&service.config),
                 transport,
                 &request.observer,
                 &connection.credentials,

@@ -300,6 +300,12 @@ impl<F> OpenAiBuilder<F> {
     }
 
     #[must_use]
+    pub const fn custom_model_function_tools(mut self) -> Self {
+        self.config.custom_model_function_tools = true;
+        self
+    }
+
+    #[must_use]
     pub fn responses_gateway(
         mut self,
         gateway: crate::client::transport::ResponsesGateway,

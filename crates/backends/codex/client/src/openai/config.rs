@@ -192,6 +192,8 @@ pub struct ModelConfig {
 
     pub responses_gateway: Option<Arc<crate::client::transport::ResponsesGateway>>,
 
+    pub custom_model_function_tools: bool,
+
     pub system_prompt: Option<Arc<str>>,
 
     pub model_system_prompts: Vec<(Model, Arc<str>)>,
@@ -256,6 +258,13 @@ const VERIFICATION_REQUEST: &str = concat!(
 impl ModelConfig {
     pub(crate) fn wire_model_id(&self, model: Model) -> Cow<'static, str> {
         prefixed_model_id(self.model_id_prefix.as_deref(), model)
+    }
+
+    pub(crate) fn sends_custom_tools_as_functions(&self, model: Model) -> bool {
+        self.responses_gateway.as_deref().map_or(
+            self.custom_model_function_tools && model.is_custom(),
+            |gateway| gateway.sends_custom_tools_as_functions(model),
+        )
     }
 
     #[doc(hidden)]
@@ -491,6 +500,7 @@ impl ModelConfig {
             #[cfg(not(target_family = "wasm"))]
             http_layer: None,
             responses_gateway: None,
+            custom_model_function_tools: false,
             system_prompt: None,
             model_system_prompts: Vec::new(),
             model_cyber_access_programs: Vec::new(),
