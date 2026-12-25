@@ -1459,7 +1459,8 @@ pub async fn open_gate_listing(
         Some(model) => gate_extract(model)?,
         None => std::sync::Arc::new(nanocode::gates::ClaudeExtract::new(Vec::new())),
     };
-    let (store, _) = nanocode_agent_host::gate_sessions(home_gates(home).await?, extract);
+    let (store, gates) = nanocode_agent_host::gate_sessions(home_gates(home).await?, extract);
+    register_family_extracts(gates.facts());
     Ok(nanocode::session_store(store)?)
 }
 
@@ -1481,6 +1482,7 @@ pub async fn open_gate_store(
 ) -> Result<(SessionStore, nanocode_agent_host::GateLogs)> {
     let extract = gate_extract(model)?;
     let (store, gates) = nanocode_agent_host::gate_sessions(home_gates(home).await?, extract);
+    register_family_extracts(gates.facts());
     let store = nanocode::session_store(store)?;
     let store = if headless {
         store.with_deferred_start()
@@ -1488,6 +1490,20 @@ pub async fn open_gate_store(
         store
     };
     Ok((store, gates))
+}
+
+fn register_family_extracts(facts: &nanocode::gates::GateFacts) {
+    let families = [
+        nanocode::HarnessFamily::Codex,
+        nanocode::HarnessFamily::Claude,
+        nanocode::HarnessFamily::new(FAMILY),
+        nanocode::HarnessFamily::new(nanocode::pi::FAMILY),
+    ];
+    for family in &families {
+        if let Some(extract) = family_extract(family) {
+            facts.register_family(family.as_str(), extract);
+        }
+    }
 }
 
 fn family_extract(

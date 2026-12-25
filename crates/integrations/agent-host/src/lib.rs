@@ -521,6 +521,9 @@ fn default_gates<C: DefaultRuntimeBackend, A: DefaultRuntimeBackend, F: BuiltinF
             })?
     })?;
     let (_, logs) = gate_sessions(gates, first);
+    for (family, extract) in extracts {
+        logs.facts().register_family(family.as_str(), extract);
+    }
     Ok(Arc::clone(logs.facts()))
 }
 

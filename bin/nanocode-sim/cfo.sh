@@ -891,6 +891,12 @@ default_table='
 1 canary_write_set_subagents_gemini_fork_id_minted canary:16 --scenario write_set --subject subagents --mutation subagents_gemini_fork_id_minted
 1 canary_write_set_subagents_gemini_result_formatted canary:16 --scenario write_set --subject subagents --mutation subagents_gemini_result_formatted
 1 canary_write_set_subagents_compaction_read_as_model_out canary:16 --scenario write_set --subject subagents --mutation subagents_compaction_read_as_model_out
+1 canary_write_set_subagents_children_extract_default canary:16 --scenario write_set --subject subagents --mutation subagents_children_extract_default
+1 canary_write_set_subagents_family_resolve_pins_bound canary:16 --scenario write_set --subject subagents --mutation subagents_family_resolve_pins_bound
+1 canary_write_set_subagents_family_described_bypasses_replace canary:16 --scenario write_set --subject subagents --mutation subagents_family_described_bypasses_replace
+1 canary_write_set_subagents_family_resolve_rereads_live canary:16 --scenario write_set --subject subagents --mutation subagents_family_resolve_rereads_live
+1 canary_write_set_subagents_family_resolve_locks_before_open canary:16 --scenario write_set --subject subagents --mutation subagents_family_resolve_locks_before_open
+1 canary_write_set_subagents_family_bind_mutates_inside_cas canary:16 --scenario write_set --subject subagents --mutation subagents_family_bind_mutates_inside_cas
 
 4 scope pass --scenario scope
 1 scope_twice pass --scenario scope --twice
