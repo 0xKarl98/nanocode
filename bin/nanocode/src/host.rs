@@ -861,6 +861,7 @@ const fn kind_name(kind: GatewayArg) -> &'static str {
 pub struct Host {
     pub config: HostConfig,
     pub runtime: Nanocode,
+    google: AntigravityHarness,
     hand: std::sync::Arc<nanocode_sync::Atom<Option<nanocode::HandDescription>>>,
 }
 
@@ -1209,7 +1210,7 @@ impl Host {
         let mut builder = Nanocode::builder()
             .openai(codex)
             .claude(claude)
-            .google(google)
+            .google(google.clone())
             .pi(pi)
             .workspace(config.workspace.clone())
             .tool_environment(config.clients.tool_environment.clone())
@@ -1262,8 +1263,13 @@ impl Host {
         Ok(Self {
             config,
             runtime,
+            google,
             hand,
         })
+    }
+
+    pub(crate) fn reset_google_connection(&self) {
+        self.google.reset_connection();
     }
 
     pub async fn replacement_hand(&self) {

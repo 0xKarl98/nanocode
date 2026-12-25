@@ -479,6 +479,16 @@ default_table='
 1 canary_antigravity_composite_refusal_returns_unknown canary:8 --scenario antigravity_durable --mutation antigravity_composite_refusal_returns_unknown
 1 canary_antigravity_model_call_span_missing canary:8 --scenario antigravity_durable --mutation antigravity_model_call_span_missing
 1 canary_antigravity_first_event_latency_missing canary:8 --scenario antigravity_durable --mutation antigravity_first_event_latency_missing
+1 canary_antigravity_subscription_cas_deadlocks canary:8 --scenario antigravity_durable --mutation antigravity_subscription_cas_deadlocks
+1 canary_antigravity_subscription_transient_latched canary:8 --scenario antigravity_durable --mutation antigravity_subscription_transient_latched
+1 canary_antigravity_subscription_cancel_deadlocks canary:8 --scenario antigravity_durable --mutation antigravity_subscription_cancel_deadlocks
+1 canary_antigravity_subscription_cancel_drops_rotation canary:8 --scenario antigravity_durable --mutation antigravity_subscription_cancel_drops_rotation
+1 canary_antigravity_subscription_cas_drops_rotation canary:8 --scenario antigravity_durable --mutation antigravity_subscription_cas_drops_rotation
+1 canary_antigravity_subscription_invalid_grant_premature canary:8 --scenario antigravity_durable --mutation antigravity_subscription_invalid_grant_premature
+1 canary_antigravity_subscription_ready_invalidate_race canary:8 --scenario antigravity_durable --mutation antigravity_subscription_ready_invalidate_race
+1 canary_antigravity_subscription_stale_project canary:8 --scenario antigravity_durable --mutation antigravity_subscription_stale_project
+1 canary_antigravity_subscription_login_reload_skipped canary:8 --scenario antigravity_durable --mutation antigravity_subscription_login_reload_skipped
+1 canary_antigravity_subscription_harness_reset_skipped canary:8 --scenario antigravity_durable --mutation antigravity_subscription_harness_reset_skipped
 4 antigravity_durable_gatelog pass --scenario antigravity_durable --policy gatelog
 2 antigravity_durable_gatelog_twice pass --scenario antigravity_durable --policy gatelog --twice
 4 inbox_stress pass --scenario inbox_stress
