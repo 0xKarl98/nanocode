@@ -34,6 +34,7 @@ pub use gate_sessions::{GateLogs, gate_sessions};
 mod process_routes;
 #[cfg(not(target_family = "wasm"))]
 mod runners;
+pub mod acp;
 pub mod sim;
 
 #[cfg(not(target_family = "wasm"))]

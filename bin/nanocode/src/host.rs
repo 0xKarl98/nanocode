@@ -333,6 +333,50 @@ impl ModelClients {
     }
 
     #[must_use]
+    pub(crate) fn replace_mcp_server(
+        mut self,
+        name: impl Into<String>,
+        server: nanocode::tools::mcp::McpServer,
+    ) -> Self {
+        let name = name.into();
+        self.mcp_servers.retain(|(existing, _)| existing != &name);
+        self.mcp_servers.push((name, server));
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn context_window_for(&self, model: &ModelSelection) -> u64 {
+        let listed = self.listing_windows();
+        if let Some(tokens) = listed_window(listed.as_ref(), model.as_str())
+            .or_else(|| {
+                self.opencode_go
+                    .as_ref()
+                    .and_then(|go| go.window(model.as_str()))
+            })
+            .or_else(|| {
+                self.openrouter
+                    .as_ref()
+                    .and_then(|openrouter| openrouter.window(model.as_str()))
+            })
+        {
+            return tokens;
+        }
+        if let Some(codex) = model.as_codex() {
+            return codex.default_context_window_tokens();
+        }
+        if model.family() == nanocode::HarnessFamily::Claude {
+            return nanocode::claude::default_context_window_tokens(model.as_str());
+        }
+        if model.family().as_str() == FAMILY {
+            return nanocode::antigravity::Profile::for_model(model.as_str()).context_window;
+        }
+        if model.family().as_str() == nanocode::pi::FAMILY {
+            return nanocode::pi::default_context_window(model.as_str());
+        }
+        Model::default().default_context_window_tokens()
+    }
+
+    #[must_use]
     pub fn models(mut self, models: impl IntoIterator<Item = Model>) -> Self {
         self.models = Some(Served::Fixed(models.into_iter().collect()));
         self

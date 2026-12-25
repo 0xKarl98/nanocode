@@ -263,6 +263,14 @@ default_table='
 4 board_steer pass --scenario board_steer
 2 board_steer_twice pass --scenario board_steer --twice
 1 canary_board_steer_lost_on_move canary:40 --scenario board_steer --mutation steer_lost_on_move
+4 acp pass --scenario acp
+1 acp_twice pass --scenario acp --twice
+1 canary_acp_pre_init_allowed canary:8 --scenario acp --mutation pre_init_allowed
+1 canary_acp_replays_interrupted_on_load canary:8 --scenario acp --mutation replays_interrupted_on_load
+1 canary_acp_drops_cancelled_stop_reason canary:8 --scenario acp --mutation drops_cancelled_stop_reason
+1 canary_acp_drops_unknown_session_code canary:8 --scenario acp --mutation drops_unknown_session_code
+1 canary_acp_shares_gate_facts_across_hosts canary:8 --scenario acp --mutation shares_gate_facts_across_hosts
+1 canary_acp_advertises_fixed_model_mutable canary:8 --scenario acp --mutation advertises_fixed_model_mutable
 1 canary_board_steer_redelivered_after_heed canary:40 --scenario board_steer --mutation steer_redelivered_after_heed
 1 canary_board_heed_from_stale_claim canary:40 --scenario board_steer --mutation heed_from_stale_claim
 1 canary_board_leases_never_expire canary:50 --scenario board --mutation leases_never_expire

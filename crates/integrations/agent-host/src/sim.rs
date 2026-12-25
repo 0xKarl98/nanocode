@@ -6,6 +6,12 @@ pub enum Mutation {
     None,
     CellJournalKeepsHead,
     DroppedMarkerOrdered,
+    AcpAllowsPreInitRequest,
+    AcpReplaysInterruptedOnLoad,
+    AcpDropsCancelledStopReason,
+    AcpDropsUnknownSessionCode,
+    AcpSharesGateFactsAcrossHosts,
+    AcpAdvertisesFixedModelMutable,
 }
 
 static MUTATION: AtomicU8 = AtomicU8::new(Mutation::None as u8);
