@@ -90,6 +90,23 @@ const CODEX_CAPABILITIES: Capabilities = {
     capabilities
 };
 
+impl LocalLifecycle {
+    fn compact_configured(&self, instructions: Option<String>) -> BackendFuture<Result<()>> {
+        let commands = self.commands.clone();
+        let shutdown = self.shutdown.clone();
+        Box::pin(async move {
+            let parent = nanocode_trace::Span::current();
+            let parent = (!parent.is_disabled()).then_some(parent);
+            request_command(&commands, &shutdown, |result| Command::Compact {
+                parent,
+                instructions,
+                result,
+            })
+            .await
+        })
+    }
+}
+
 impl LifecycleBackend for LocalLifecycle {
     fn harness_family(&self) -> crate::HarnessFamily {
         crate::HarnessFamily::Codex
@@ -419,17 +436,11 @@ impl LifecycleBackend for LocalLifecycle {
     }
 
     fn compact(&self) -> BackendFuture<Result<()>> {
-        let commands = self.commands.clone();
-        let shutdown = self.shutdown.clone();
-        Box::pin(async move {
-            let parent = nanocode_trace::Span::current();
-            let parent = (!parent.is_disabled()).then_some(parent);
-            request_command(&commands, &shutdown, |result| Command::Compact {
-                parent,
-                result,
-            })
-            .await
-        })
+        self.compact_configured(None)
+    }
+
+    fn compact_with(&self, instructions: String) -> BackendFuture<Result<()>> {
+        self.compact_configured(Some(instructions))
     }
 
     fn append_developer_message(&self, text: String) -> BackendFuture<Result<AgentSessionContext>> {

@@ -512,7 +512,9 @@ pub(crate) enum AdmittedExecution {
 }
 
 #[derive(Serialize)]
-struct StandaloneCompactionInput {
+struct StandaloneCompactionInput<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    instructions: Option<&'a str>,
     kind: &'static str,
     base_checkpoint: Option<StandaloneCompactionBase>,
     model: &'static str,
@@ -718,6 +720,7 @@ impl Execution {
         effort: crate::client::Thinking,
         service_tier: ServiceTier,
         workspace: Option<&str>,
+        instructions: Option<&str>,
     ) -> Result<(Option<String>, Option<String>, AdmittedExecution)> {
         let Some(policy) = &self.policy else {
             return Ok((None, None, AdmittedExecution::Execute));
@@ -745,6 +748,7 @@ impl Execution {
             }
         });
         let input = StandaloneCompactionInput {
+            instructions,
             kind: "standalone_compaction",
             base_checkpoint,
             model: model.as_str(),

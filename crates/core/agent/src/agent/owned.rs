@@ -544,6 +544,9 @@ impl LifecycleBackend for Owned {
     fn compact(&self) -> BackendFuture<Result<()>> {
         self.0.backend().compact()
     }
+    fn compact_with(&self, instructions: String) -> BackendFuture<Result<()>> {
+        self.0.backend().compact_with(instructions)
+    }
     fn preconnect(&self) -> BackendFuture<Result<()>> {
         self.0.backend().preconnect()
     }

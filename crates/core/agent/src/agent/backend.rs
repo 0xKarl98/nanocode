@@ -598,6 +598,10 @@ pub trait LifecycleBackend: Send + Sync + 'static {
 
     fn compact(&self) -> BackendFuture<Result<()>>;
 
+    fn compact_with(&self, _instructions: String) -> BackendFuture<Result<()>> {
+        unsupported("compaction_instructions")
+    }
+
     fn preconnect(&self) -> BackendFuture<Result<()>> {
         Box::pin(async { Ok(()) })
     }

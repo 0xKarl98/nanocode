@@ -1478,6 +1478,16 @@ impl Agent {
         self.backend.compact().await
     }
 
+    pub async fn compact_with(&self, instructions: impl Into<String>) -> Result<()> {
+        let instructions = instructions.into();
+        if instructions.trim().is_empty() {
+            return Err(NanocodeError::InvalidRequest(
+                "compaction instructions must not be empty".to_owned(),
+            ));
+        }
+        self.backend.compact_with(instructions).await
+    }
+
     pub async fn preconnect(&self) -> Result<()> {
         self.backend.preconnect().await
     }

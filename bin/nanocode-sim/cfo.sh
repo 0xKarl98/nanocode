@@ -1004,6 +1004,7 @@ default_table='
 1 canary_prompt_cache_claude_compaction_drops_effort_updates canary:8 --scenario prompt_cache --mutation claude_compaction_drops_effort_updates
 1 canary_prompt_cache_claude_compaction_drops_steer canary:8 --scenario prompt_cache --mutation claude_compaction_drops_steer
 1 canary_prompt_cache_claude_compaction_rewrites_cached_media canary:8 --scenario prompt_cache --mutation claude_compaction_rewrites_cached_media
+1 canary_prompt_cache_claude_compaction_drops_instructions canary:8 --scenario prompt_cache --mutation claude_compaction_drops_instructions
 1 canary_prompt_cache_claude_tool_schema_keys_uncanonicalized canary:8 --scenario prompt_cache --mutation claude_tool_schema_keys_uncanonicalized
 1 canary_prompt_cache_claude_blob_image_size_uses_url_len canary:8 --scenario prompt_cache --mutation claude_blob_image_size_uses_url_len
 1 canary_prompt_cache_codex_prompt_cache_retention_dropped canary:8 --scenario prompt_cache --mutation codex_prompt_cache_retention_dropped

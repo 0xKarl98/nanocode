@@ -1,7 +1,7 @@
 use super::*;
 use serde_json::json;
 
-pub(super) fn compact(this: &Driver) -> BackendFuture<Result<()>> {
+pub(super) fn compact(this: &Driver, instructions: Option<String>) -> BackendFuture<Result<()>> {
     let state = this.state.clone();
     Box::pin(async move {
         let (accepted, receipt) = oneshot::channel();
@@ -41,7 +41,13 @@ pub(super) fn compact(this: &Driver) -> BackendFuture<Result<()>> {
                             notified.await;
                         }
                         let mut conversation = state.lend_conversation().await?;
-                        compact_held(Arc::clone(&state), &mut conversation, cancellation).await
+                        compact_held(
+                            Arc::clone(&state),
+                            &mut conversation,
+                            cancellation,
+                            instructions,
+                        )
+                        .await
                     })
                 })
                 .await
@@ -375,17 +381,18 @@ fn compact_held(
     state: Arc<State>,
     context: &mut Conversation,
     cancellation: Arc<Cancellation>,
+    instructions: Option<String>,
 ) -> AgentFuture<'_, Result<()>> {
     Box::pin(async move {
         let mut operation = None;
         let mut _compaction_attempt = None;
         if let Some(policy) = &state.policy {
+            let mut input = json!({"provider":"claude","kind":"compact"});
+            if let Some(instructions) = &instructions {
+                input["instructions"] = json!(instructions);
+            }
             let (id, admission) = policy
-                .admit(
-                    durable::candidate_id("compact"),
-                    json!({"provider":"claude","kind":"compact"}),
-                    true,
-                )
+                .admit(durable::candidate_id("compact"), input, true)
                 .await?;
             match admission {
                 Admission::Completed { .. } => return Ok(()),
@@ -432,7 +439,7 @@ fn compact_held(
             .compact_locked(
                 context,
                 &cancellation,
-                CompactionMode::Manual,
+                CompactionMode::Manual(instructions.as_deref()),
                 &cursor,
                 "manual-compact",
             )

@@ -103,6 +103,7 @@ pub enum Mutation {
     OpenAiForkChangesCacheKey,
     CompactionDropsEffortUpdates,
     CompactionRewritesCachedMedia,
+    CompactionDropsInstructions,
     ToolSchemaKeysUncanonicalized,
     BlobImageSizeUsesUrlLen,
     SubscriptionDropsDefaultOneHourCache,

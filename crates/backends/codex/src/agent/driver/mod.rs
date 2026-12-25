@@ -329,8 +329,8 @@ impl AgentDriver {
                     }
                 }
 
-                if let Some((parent, result)) = pending_compact.take() {
-                    break Command::Compact { parent, result };
+                if let Some(command) = pending_compact.take() {
+                    break command;
                 }
 
                 if developer_checkpoint_ready && !pending_developer_messages.is_empty() {
@@ -659,7 +659,12 @@ impl AgentDriver {
                     }
                     continue;
                 }
-                if let Command::Compact { parent, result } = command {
+                if let Command::Compact {
+                    parent,
+                    instructions,
+                    result,
+                } = command
+                {
                     let compaction: ExecutionFuture<'_, ()> = Box::pin(async {
                         let span = agent_compact_span(
                             parent.as_ref(),
@@ -678,6 +683,7 @@ impl AgentDriver {
                                 default_thinking,
                                 default_service_tier,
                                 self.workspace.as_deref(),
+                                instructions.as_deref(),
                             )
                             .await;
                         let (compaction_operation_id, compaction_input, admission) = match admitted
@@ -788,6 +794,7 @@ impl AgentDriver {
                                         logical_turn_index,
                                         &mut cancel_compaction_rx,
                                         execution_steps,
+                                        instructions.as_deref(),
                                     )
                                     .instrument(span.clone()),
                             );
@@ -910,9 +917,9 @@ impl AgentDriver {
                                                 result,
                                             ));
                                         }
-                                        Some(Command::Compact { parent, result }) => {
+                                        Some(command @ Command::Compact { .. }) => {
                                             compact_replaced = true;
-                                            pending_compact = Some((parent, result));
+                                            pending_compact = Some(command);
                                             if let Some(cancel) = cancel_compaction.take() {
                                                 let _ = cancel.send(());
                                             }
@@ -1926,8 +1933,8 @@ impl AgentDriver {
                                     &self.spawner.context_source,
                                 )));
                             }
-                            Some(Command::Compact { parent, result }) => {
-                                pending_compact = Some((parent, result));
+                            Some(command @ Command::Compact { .. }) => {
+                                pending_compact = Some(command);
                                 if let Some(cancel) = cancel.take() {
                                     let _ = cancel.send(());
                                 }

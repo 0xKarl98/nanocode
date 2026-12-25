@@ -881,10 +881,17 @@ impl Inner {
         &self,
         state: &mut State,
         events: &AgentEventPublisher,
+        instructions: Option<&str>,
     ) -> Result<()> {
         emit(events, AgentEventKind::ModelCompactionStarted, json!({}));
         self.write_transcript(state).await;
-        let extra = Content::user(vec![Part::text(prompts::COMPACTION)]);
+        let extra = Content::user(vec![match instructions {
+            Some(text) => Part::text(format!(
+                "{}\n\n## Compact Instructions\n{text}",
+                prompts::COMPACTION
+            )),
+            None => Part::text(prompts::COMPACTION),
+        }]);
         let (reply, next_calls) = match self.compact_reply(state, &extra, events).await {
             Ok(outcome) => outcome,
             Err(NanocodeError::TurnCancelled) => return Err(NanocodeError::TurnCancelled),
@@ -1205,7 +1212,7 @@ impl Inner {
     }
 
     async fn run_compaction(&self, state: &mut State, turn: &Turn, advance: bool) -> Result<()> {
-        self.compact(state, &turn.events).await?;
+        self.compact(state, &turn.events, None).await?;
         self.fact_compacted(&turn.id, state, true).await?;
         assert!(state.prompt_tokens == 0);
         assert!(state.contents.len() == 1);

@@ -790,7 +790,12 @@ impl LifecycleBackend for Driver {
 
     fn compact(&self) -> BackendFuture<Result<()>> {
         let inner = Arc::clone(&self.inner);
-        Box::pin(async move { inner.queue_compaction().await })
+        Box::pin(async move { inner.queue_compaction(None).await })
+    }
+
+    fn compact_with(&self, instructions: String) -> BackendFuture<Result<()>> {
+        let inner = Arc::clone(&self.inner);
+        Box::pin(async move { inner.queue_compaction(Some(instructions)).await })
     }
 
     fn side_question(&self, question: String) -> BackendFuture<Result<SideAnswer>> {
