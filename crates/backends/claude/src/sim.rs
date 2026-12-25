@@ -111,6 +111,7 @@ pub enum Mutation {
     CompactionDropsSteer,
     ArchivalImageRefused,
     SeededHistoryRefused,
+    HeadlessHandHoldIgnoresSteer,
 }
 
 static MUTATION: AtomicU8 = AtomicU8::new(Mutation::None as u8);
