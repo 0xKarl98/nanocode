@@ -87,7 +87,7 @@ struct RecordedCompactionResult {
 
 pub(super) enum ModelTaskOutcome {
     Completed(String),
-    Cancelled,
+    Cancelled(super::CancelKind),
 }
 
 #[derive(Clone, Copy)]

@@ -582,11 +582,16 @@ impl GateSession {
                             continue;
                         }
                         let output = self.resolve_ref(&result.output, &blobs)?;
-                        match self.view(call, block, output, extract, tools) {
+                        let unknown = result.status.as_deref() == Some("unknown");
+                        match (!unknown)
+                            .then(|| self.view(call, block, output, extract, tools))
+                            .flatten()
+                        {
                             Some((status, view)) => self.reproduced(call, block, status, view)?,
                             None => {
                                 let (status, bytes) =
                                     extract.result_bytes(output).map_err(GatesError::Facts)?;
+                                let status = if unknown { Status::Unknown } else { status };
                                 self.result(call, block, status, &bytes)?;
                             }
                         }
@@ -688,7 +693,7 @@ impl GateSession {
                     call_id: result.call_id,
                     output: resolve(result.output)?,
                     duration_ns: None,
-                    status: None,
+                    status: result.status,
                     tool: None,
                     structured_result: None,
                 })
@@ -768,12 +773,17 @@ impl GateSession {
                 if self.facts.resulted.contains(&(call, block)) {
                     return Ok(());
                 }
-                match self.view(call, block, &result.output, extract, tools) {
+                let unknown = result.status.as_deref() == Some("unknown");
+                match (!unknown)
+                    .then(|| self.view(call, block, &result.output, extract, tools))
+                    .flatten()
+                {
                     Some((status, view)) => self.reproduced(call, block, status, view)?,
                     None => {
                         let (status, bytes) = extract
                             .result_bytes(&result.output)
                             .map_err(GatesError::Facts)?;
+                        let status = if unknown { Status::Unknown } else { status };
                         self.result(call, block, status, &bytes)?;
                     }
                 }
@@ -834,6 +844,38 @@ impl GateSession {
                     self.facts.closed();
                     keys.update(nanocode_sync::Map::clear);
                     return Ok(());
+                }
+                if !crate::sim::mutated(crate::sim::Mutation::CancelLeavesExecuting) {
+                    let waiting: Vec<(u64, u64)> = match self.writer()?.turn() {
+                        nanocode_gatelog::Turn::Executing { waiting, .. } => {
+                            let close_unsettled = matches!(
+                                outcome,
+                                FactOutcome::Cancelled | FactOutcome::Failed
+                            ) || waiting
+                                .iter()
+                                .all(|call| self.facts.resulted.contains(&(call.call, call.block)));
+                            if close_unsettled {
+                                waiting.iter().map(|call| (call.call, call.block)).collect()
+                            } else {
+                                Vec::new()
+                            }
+                        }
+                        _ => Vec::new(),
+                    };
+                    if !waiting.is_empty() {
+                        let unknown = extract
+                            .failed(crate::open::UNKNOWN_OUTCOME)
+                            .and_then(|json| extract.result(&json))
+                            .map(|(_, bytes)| bytes)
+                            .map_err(GatesError::Facts)?;
+                        for (call, block) in waiting {
+                            self.result(call, block, Status::Unknown, &unknown)?;
+                            self.facts.resulted.insert((call, block));
+                            if let Some(id) = self.facts.id_of(call, block) {
+                                keys.remove_if(id, |_| true);
+                            }
+                        }
+                    }
                 }
                 if let Some(cost) = cost_usd {
                     self.value(ValueKind::TurnCost, cost.to_le_bytes().to_vec())?;

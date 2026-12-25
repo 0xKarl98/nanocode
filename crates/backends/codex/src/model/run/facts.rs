@@ -507,6 +507,46 @@ pub(super) async fn fact_result(
     facts.commit(fact).await.map(drop)
 }
 
+pub(super) async fn fact_result_unknown(
+    steps: &ExecutionSteps,
+    call_id: &str,
+    tool: &str,
+    output: &ToolOutputBody,
+    duration_ns: u64,
+) -> Result<bool> {
+    let Some(facts) = steps.facts() else {
+        return Ok(false);
+    };
+    let id = call_id.to_owned();
+    let only = facts.keeps_only_facts();
+    let open = facts
+        .read(move |fold| {
+            fold.open_call(&id)
+                .is_some_and(|call| (call.intended || only) && !call.output)
+        })
+        .await?;
+    if !open {
+        return Ok(false);
+    }
+    let wire = ToolOutputWire {
+        output: output.clone(),
+        success: false,
+        structured_result: None,
+        metadata: None,
+        process_trace: None,
+    };
+    let fact = Fact::EffectResult(EffectResult {
+        call_id: call_id.to_owned(),
+        output: raw(&wire)?,
+        duration_ns: Some(duration_ns),
+        status: Some("unknown".to_owned()),
+        tool: Some(tool.to_owned()),
+        structured_result: None,
+    });
+    facts.commit(fact).await?;
+    Ok(true)
+}
+
 pub(super) async fn fact_rendered(
     steps: &ExecutionSteps,
     call_id: &str,

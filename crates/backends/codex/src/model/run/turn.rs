@@ -275,7 +275,7 @@ impl ModelRun {
         service_tier: ServiceTier,
         logical_turn: u64,
         steering: TurnSteering,
-        mut cancel: nanocode_sync::oneshot::Receiver<()>,
+        mut cancel: nanocode_sync::oneshot::Receiver<CancelKind>,
         fork_snapshots: watch::Sender<Option<ModelCheckpoint>>,
         execution_steps: Option<ExecutionSteps>,
     ) -> Result<ModelTurnOutcome> {
@@ -335,9 +335,11 @@ impl ModelRun {
                     checkpoint,
                 }))
             }
-            Ok(ModelTaskOutcome::Cancelled) => {
+            Ok(ModelTaskOutcome::Cancelled(kind)) => {
                 self.terminate_turn_cells().await;
-                let checkpoint = self.commit_cancelled_checkpoint().await?;
+                let checkpoint = self
+                    .commit_cancelled_checkpoint(kind == CancelKind::User)
+                    .await?;
                 let error = NanocodeError::TurnCancelled;
                 let message = error.to_string();
                 self.events
@@ -391,9 +393,17 @@ impl ModelRun {
                         )
                     })
                 } else {
+                    let terminal = !matches!(error, NanocodeError::TurnStopped)
+                        && !matches!(
+                            error.execution_policy_disposition(),
+                            Some(crate::ExecutionPolicyDisposition::Retry)
+                        );
                     self.terminate_turn_cells().await;
                     let settled = self.settled_aborts().await?;
-                    Some(self.commit_interrupted_checkpoint(settled)?)
+                    Some(
+                        self.commit_interrupted_checkpoint(settled, terminal)
+                            .await?,
+                    )
                 };
                 let message = error.to_string();
                 self.events
@@ -486,8 +496,8 @@ impl ModelRun {
         &mut self,
         session: &mut ModelSessionState,
         task: &Prompt,
-        cancel: &mut nanocode_sync::oneshot::Receiver<()>,
-    ) -> Result<bool> {
+        cancel: &mut nanocode_sync::oneshot::Receiver<CancelKind>,
+    ) -> Result<Option<CancelKind>> {
         let compacted = {
             let compaction = self.maybe_compact(
                 self.stats.model_calls,
@@ -501,20 +511,23 @@ impl ModelRun {
             );
             let mut compaction = std::pin::pin!(compaction);
             nanocode_sync::select! {
-                _ = &mut *cancel => None,
-                outcome = &mut compaction => Some(outcome?),
+                kind = &mut *cancel => Err(kind.unwrap_or(CancelKind::Stop)),
+                outcome = &mut compaction => Ok(outcome?),
             }
         };
-        let Some(compacted) = compacted else {
-            let user_content = self
-                .images
-                .prepare_user_input(&task.instruction)
-                .await
-                .map_err(nanocode_durability::agent_store_error)?;
-            session
-                .conversation
-                .append(prompt_messages(task, user_content));
-            return Ok(false);
+        let compacted = match compacted {
+            Ok(compacted) => compacted,
+            Err(kind) => {
+                let user_content = self
+                    .images
+                    .prepare_user_input(&task.instruction)
+                    .await
+                    .map_err(nanocode_durability::agent_store_error)?;
+                session
+                    .conversation
+                    .append(prompt_messages(task, user_content));
+                return Ok(Some(kind));
+            }
         };
         if compacted || session.preserve_inherited_delta {
             session.preserve_inherited_delta = false;
@@ -587,7 +600,7 @@ impl ModelRun {
         session
             .conversation
             .append(prompt_messages(task, user_content));
-        Ok(true)
+        Ok(None)
     }
 
     pub(super) async fn execute_task(
@@ -596,7 +609,7 @@ impl ModelRun {
         requested_workspace: Option<Arc<str>>,
         logical_turn: u64,
         steering: TurnSteering,
-        cancel: &mut nanocode_sync::oneshot::Receiver<()>,
+        cancel: &mut nanocode_sync::oneshot::Receiver<CancelKind>,
         fork_snapshots: &watch::Sender<Option<ModelCheckpoint>>,
     ) -> Result<ModelTaskOutcome> {
         let restored = self
@@ -702,10 +715,10 @@ impl ModelRun {
                     .prepare_follow_on_turn(&mut session, &task, cancel)
                     .await
                 {
-                    Ok(true) => {}
-                    Ok(false) => {
+                    Ok(None) => {}
+                    Ok(Some(kind)) => {
                         self.session = Some(session);
-                        return Ok(ModelTaskOutcome::Cancelled);
+                        return Ok(ModelTaskOutcome::Cancelled(kind));
                     }
                     Err(error) => {
                         self.session = Some(session);
@@ -723,13 +736,16 @@ impl ModelRun {
                     let warmup = self.perform_warmup(&session.factory, request_effort);
                     let mut warmup = std::pin::pin!(warmup);
                     nanocode_sync::select! {
-                        _ = &mut *cancel => None,
-                        outcome = &mut warmup => Some(outcome),
+                        kind = &mut *cancel => Err(kind.unwrap_or(CancelKind::Stop)),
+                        outcome = &mut warmup => Ok(outcome),
                     }
                 };
-                let Some(warmup) = warmup else {
-                    self.session = Some(session);
-                    return Ok(ModelTaskOutcome::Cancelled);
+                let warmup = match warmup {
+                    Ok(warmup) => warmup,
+                    Err(kind) => {
+                        self.session = Some(session);
+                        return Ok(ModelTaskOutcome::Cancelled(kind));
+                    }
                 };
                 match warmup {
                     Ok(outcome) => {
@@ -785,14 +801,14 @@ impl ModelRun {
             );
             let mut task = std::pin::pin!(task);
             nanocode_sync::select! {
-                _ = &mut *cancel => None,
-                outcome = &mut task => Some(outcome),
+                kind = &mut *cancel => Err(kind.unwrap_or(CancelKind::Stop)),
+                outcome = &mut task => Ok(outcome),
             }
         };
         self.session = Some(session);
         match outcome {
-            Some(outcome) => outcome.map(ModelTaskOutcome::Completed),
-            None => Ok(ModelTaskOutcome::Cancelled),
+            Ok(outcome) => outcome.map(ModelTaskOutcome::Completed),
+            Err(kind) => Ok(ModelTaskOutcome::Cancelled(kind)),
         }
     }
 
@@ -824,12 +840,15 @@ impl ModelRun {
         ))
     }
 
-    pub(super) fn commit_interrupted_checkpoint(
+    pub(super) async fn commit_interrupted_checkpoint(
         &mut self,
         mut settled: HashMap<String, ResponseItem>,
+        settle_facts: bool,
     ) -> Result<ModelCheckpoint> {
         let mut aborted_outputs = Vec::with_capacity(self.active_tool_calls.len());
         let mut terminated = std::mem::take(&mut self.terminated_cell_output);
+        let settle_unknown =
+            settle_facts && !crate::sim::mutated(crate::sim::Mutation::CancelLeavesToolUnsettled);
         for call in std::mem::take(&mut self.active_tool_calls) {
             let completed = call.completion.take();
             if let Some(completed) = completed {
@@ -860,6 +879,7 @@ impl ModelRun {
                 }
                 None => None,
             };
+            let duration_ns = elapsed_ns(call.started_at);
             let output = self.emit_cancelled_tool_result(
                 &call.call_id,
                 &call.name,
@@ -873,6 +893,31 @@ impl ModelRun {
                 aborted_outputs.push(item);
                 continue;
             }
+            let output = if settle_unknown && let Some(steps) = &self.execution_steps {
+                let output = match output {
+                    ToolOutputBody::Text(mut text) => {
+                        text.push('\n');
+                        text.push_str(crate::model::CANCELLED_UNKNOWN);
+                        ToolOutputBody::Text(text)
+                    }
+                    other => other,
+                };
+                let committed = super::facts::fact_result_unknown(
+                    steps,
+                    &call.call_id,
+                    &call.name,
+                    &output,
+                    duration_ns,
+                )
+                .await?;
+                if committed && matches!(call.kind, CodeCallKind::ToolSearch) {
+                    let items = [tool_search_output(call.call_id.clone(), Vec::new())];
+                    super::facts::fact_rendered(steps, &call.call_id, &items).await?;
+                }
+                output
+            } else {
+                output
+            };
             aborted_outputs.push(match call.kind {
                 CodeCallKind::Custom => custom_tool_output(call.call_id, output),
                 CodeCallKind::Function => function_tool_output(call.call_id, output),
@@ -896,9 +941,10 @@ impl ModelRun {
         ))
     }
 
-    async fn commit_cancelled_checkpoint(&mut self) -> Result<ModelCheckpoint> {
+    async fn commit_cancelled_checkpoint(&mut self, settle_facts: bool) -> Result<ModelCheckpoint> {
         let settled = self.settled_aborts().await?;
-        self.commit_interrupted_checkpoint(settled)
+        self.commit_interrupted_checkpoint(settled, settle_facts)
+            .await
     }
 
     async fn settled_aborts(&mut self) -> Result<HashMap<String, ResponseItem>> {

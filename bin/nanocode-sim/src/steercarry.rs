@@ -125,10 +125,13 @@ pub enum CarryMutation {
     GatesSteerReadFromOperations,
     GatesHistoryPendingSteersShown,
     GatesTurnOutputSkipped,
+    GatesCancelLeavesExecuting,
+    ClaudeCancelLeavesToolUnsettled,
+    CodexCancelLeavesToolUnsettled,
 }
 
 impl CarryMutation {
-    const ALL: [Self; 60] = [
+    const ALL: [Self; 63] = [
         Self::None,
         Self::CarryAsText,
         Self::IgnoresEarlierRead,
@@ -189,6 +192,9 @@ impl CarryMutation {
         Self::GatesSteerReadFromOperations,
         Self::GatesHistoryPendingSteersShown,
         Self::GatesTurnOutputSkipped,
+        Self::GatesCancelLeavesExecuting,
+        Self::ClaudeCancelLeavesToolUnsettled,
+        Self::CodexCancelLeavesToolUnsettled,
     ];
 
     pub fn parse(name: &str) -> Option<Self> {
@@ -259,6 +265,9 @@ impl CarryMutation {
             Self::GatesSteerReadFromOperations => "gates_steer_read_from_operations",
             Self::GatesHistoryPendingSteersShown => "gates_history_pending_steers_shown",
             Self::GatesTurnOutputSkipped => "gates_turn_output_skipped",
+            Self::GatesCancelLeavesExecuting => "gates_cancel_leaves_executing",
+            Self::ClaudeCancelLeavesToolUnsettled => "claude_cancel_leaves_tool_unsettled",
+            Self::CodexCancelLeavesToolUnsettled => "codex_cancel_leaves_tool_unsettled",
         }
     }
 
@@ -340,6 +349,9 @@ impl CarryMutation {
             | Self::GatesSteerReadFromOperations
             | Self::GatesHistoryPendingSteersShown
             | Self::GatesTurnOutputSkipped
+            | Self::GatesCancelLeavesExecuting
+            | Self::ClaudeCancelLeavesToolUnsettled
+            | Self::CodexCancelLeavesToolUnsettled
             | Self::ClaudeMaxTokensKeepsThinking => nanocode_durability::sim::Mutation::None,
         }
     }
@@ -363,6 +375,9 @@ impl CarryMutation {
             }
             Self::GatesHistoryPendingSteersShown => {
                 nanocode_gates::sim::Mutation::HistoryPendingSteersShown
+            }
+            Self::GatesCancelLeavesExecuting => {
+                nanocode_gates::sim::Mutation::CancelLeavesExecuting
             }
             _ => nanocode_gates::sim::Mutation::None,
         }
@@ -412,6 +427,9 @@ impl CarryMutation {
             Self::ClaudeFoldedDateRefreshed => nanocode::claude::sim::Mutation::FoldedDateRefreshed,
             Self::ClaudeMaxTokensKeepsThinking => {
                 nanocode::claude::sim::Mutation::MaxTokensKeepsThinking
+            }
+            Self::ClaudeCancelLeavesToolUnsettled => {
+                nanocode::claude::sim::Mutation::CancelLeavesToolUnsettled
             }
             _ => nanocode::claude::sim::Mutation::None,
         }
@@ -471,6 +489,9 @@ impl CarryMutation {
             }
             Self::CodexFactsStaleFoldKept => {
                 nanocode_backend_codex::sim::Mutation::FactsStaleFoldKept
+            }
+            Self::CodexCancelLeavesToolUnsettled => {
+                nanocode_backend_codex::sim::Mutation::CancelLeavesToolUnsettled
             }
             _ => nanocode_backend_codex::sim::Mutation::None,
         }
@@ -1283,6 +1304,9 @@ async fn carry_turn(
         | CarryMutation::GatesSteerReadFromOperations
         | CarryMutation::GatesHistoryPendingSteersShown
         | CarryMutation::GatesTurnOutputSkipped
+        | CarryMutation::GatesCancelLeavesExecuting
+        | CarryMutation::ClaudeCancelLeavesToolUnsettled
+        | CarryMutation::CodexCancelLeavesToolUnsettled
         | CarryMutation::ClaudeMaxTokensKeepsThinking => {
             PromptRequest::new("NEXTTURN continue").carry_steer(STEER_ID, Prompt::new(STEER_TEXT))
         }
@@ -2316,6 +2340,21 @@ fn simulate(seed: u64, mutation: CarryMutation, gatelog: bool) -> Outcome {
     stats.cases += 1;
     match crate::gatecells::check(seed) {
         Ok(turns) => digest = fnv(digest, format!("gate_cells {turns}").as_bytes()),
+        Err(error) => wrong.push(error),
+    }
+    stats.cases += 1;
+    nanocode::claude::sim::mutate(mutation.claude());
+    nanocode_backend_codex::sim::mutate(mutation.codex());
+    nanocode_gates::sim::mutate(mutation.gates());
+    let gatecancel = crate::gatecancel::check(seed);
+    nanocode::claude::sim::mutate(nanocode::claude::sim::Mutation::None);
+    nanocode_backend_codex::sim::mutate(nanocode_backend_codex::sim::Mutation::None);
+    nanocode_gates::sim::mutate(nanocode_gates::sim::Mutation::None);
+    match gatecancel {
+        Ok(calls) => {
+            stats.model_calls += calls;
+            digest = fnv(digest, format!("gate_cancel {calls}").as_bytes());
+        }
         Err(error) => wrong.push(error),
     }
     Outcome {

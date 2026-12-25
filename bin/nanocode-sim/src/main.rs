@@ -33,6 +33,7 @@ mod executor;
 mod external;
 mod faults;
 mod formats;
+mod gatecancel;
 mod gatecells;
 mod gatelog_sim;
 mod gatetable;

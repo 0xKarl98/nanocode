@@ -1429,7 +1429,7 @@ impl AgentDriver {
             let mut fork_snapshots_open = true;
             let mut cancel = Some(cancel);
             if cancel_on_admission && let Some(cancel) = cancel.take() {
-                let _ = cancel.send(());
+                let _ = cancel.send(CancelKind::User);
             }
             let mut cancel_result = None;
             let input_events = events.clone();
@@ -1508,7 +1508,7 @@ impl AgentDriver {
                         };
                         if reopen {
                             if let Some(cancel) = cancel.take() {
-                                let _ = cancel.send(());
+                                let _ = cancel.send(CancelKind::Stop);
                             }
                             begin_shutdown(
                                 &mut self.commands,
@@ -1568,7 +1568,7 @@ impl AgentDriver {
                                 drop(result.send(outcome));
                                 if reopen {
                                     if let Some(cancel) = cancel.take() {
-                                        let _ = cancel.send(());
+                                        let _ = cancel.send(CancelKind::Stop);
                                     }
                                     begin_shutdown(
                                         &mut self.commands,
@@ -1610,7 +1610,7 @@ impl AgentDriver {
                                 let reopen = outcome_requires_reopen(&outcome);
                                 drop(result.send(outcome));
                                 if reopen {
-                                    if let Some(cancel) = cancel.take() { let _ = cancel.send(()); }
+                                    if let Some(cancel) = cancel.take() { let _ = cancel.send(CancelKind::Stop); }
                                     begin_shutdown(&mut self.commands, &mut queued_turns, default_thinking, default_service_tier).await;
                                     intake.close();
                                     break execution.as_mut().await;
@@ -1632,7 +1632,7 @@ impl AgentDriver {
                                 let reopen = outcome_requires_reopen(&outcome);
                                 drop(result.send(outcome));
                                 if reopen {
-                                    if let Some(cancel) = cancel.take() { let _ = cancel.send(()); }
+                                    if let Some(cancel) = cancel.take() { let _ = cancel.send(CancelKind::Stop); }
                                     begin_shutdown(&mut self.commands, &mut queued_turns, default_thinking, default_service_tier).await;
                                     intake.close();
                                     break execution.as_mut().await;
@@ -1710,7 +1710,7 @@ impl AgentDriver {
                                     }
                                     if reopen {
                                         if let Some(cancel) = cancel.take() {
-                                            let _ = cancel.send(());
+                                            let _ = cancel.send(CancelKind::Stop);
                                         }
                                         begin_shutdown(
                                             &mut self.commands,
@@ -1728,7 +1728,7 @@ impl AgentDriver {
                                 drop(route_result.send(outcome));
                                 if reopen {
                                     if let Some(cancel) = cancel.take() {
-                                        let _ = cancel.send(());
+                                        let _ = cancel.send(CancelKind::Stop);
                                     }
                                     begin_shutdown(
                                         &mut self.commands,
@@ -1785,7 +1785,7 @@ impl AgentDriver {
                                     drop(cancellation.send(outcome));
                                     if reopen {
                                         if let Some(cancel) = cancel.take() {
-                                            let _ = cancel.send(());
+                                            let _ = cancel.send(CancelKind::Stop);
                                         }
                                         begin_shutdown(
                                             &mut self.commands,
@@ -1805,7 +1805,7 @@ impl AgentDriver {
                                     )));
                                     continue;
                                 };
-                                let _ = cancel.send(());
+                                let _ = cancel.send(CancelKind::User);
                                 cancel_result = Some(cancellation);
                                 break execution.as_mut().await;
                             }
@@ -1816,7 +1816,7 @@ impl AgentDriver {
                                     )));
                                     continue;
                                 };
-                                let _ = cancel.send(());
+                                let _ = cancel.send(CancelKind::User);
                                 cancel_result = Some(cancellation);
                                 break execution.as_mut().await;
                             }
@@ -1936,13 +1936,13 @@ impl AgentDriver {
                             Some(command @ Command::Compact { .. }) => {
                                 pending_compact = Some(command);
                                 if let Some(cancel) = cancel.take() {
-                                    let _ = cancel.send(());
+                                    let _ = cancel.send(CancelKind::User);
                                 }
                                 break execution.as_mut().await;
                             }
                             Some(Command::Shutdown) => {
                                 if let Some(cancel) = cancel.take() {
-                                    let _ = cancel.send(());
+                                    let _ = cancel.send(CancelKind::Stop);
                                 }
                                 begin_shutdown(
                                     &mut self.commands,

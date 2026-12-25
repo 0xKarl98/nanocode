@@ -403,6 +403,8 @@ pub(in crate::model) fn host_context(instructions: String) -> ResponseItem {
 
 pub(crate) const UNKNOWN_OUTCOME: &str = "Tool execution interrupted by a host crash; outcome unknown. Do not assume it did not run or automatically repeat it.";
 
+pub(crate) const CANCELLED_UNKNOWN: &str = "Tool execution interrupted; outcome unknown. Do not assume it did not run or automatically repeat it.";
+
 pub(crate) fn custom_tool_output(call_id: String, output: ToolOutputBody) -> ResponseItem {
     ResponseItem::custom_tool_output(call_id, None, function_output(output))
 }

@@ -143,6 +143,12 @@ impl TurnEnding {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CancelKind {
+    User,
+    Stop,
+}
+
 pub(crate) enum ModelTurnOutcome {
     Completed(CompletedModelTurn),
     Cancelled(ModelCheckpoint),

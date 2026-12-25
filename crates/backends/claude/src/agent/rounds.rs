@@ -1026,6 +1026,12 @@ pub(super) fn run_rounds<'a>(
 
                 state.publish_round_boundary(conversation).await;
                 if interrupted {
+                    if !cancel.stopped()
+                        && !crate::sim::mutated(crate::sim::Mutation::CancelLeavesToolUnsettled)
+                        && let Some(turn) = cursor.operation.as_deref()
+                    {
+                        state.render_round(turn, &pending).await?;
+                    }
                     return Err(NanocodeError::TurnCancelled);
                 }
                 if state.refresh_dynamic_tools(&mut cursor, &mut pending) {
