@@ -43,6 +43,8 @@ pub enum PromptCacheMutation {
     ClaudeSubscriptionDropsDefaultOneHourCache,
     CodexPromptCacheRetentionDropped,
     CodexPromptCacheTtlDropped,
+    CodexReasoningSummaryDropped,
+    CodexReasoningSummaryPartIdDropped,
     CodexUnsortedToolSchemaKeys,
     CodexResumedDeltaCleared,
     CodexFactsSessionIdUnrestored,
@@ -125,6 +127,8 @@ impl PromptCacheMutation {
         Self::ClaudeSubscriptionDropsDefaultOneHourCache,
         Self::CodexPromptCacheRetentionDropped,
         Self::CodexPromptCacheTtlDropped,
+        Self::CodexReasoningSummaryDropped,
+        Self::CodexReasoningSummaryPartIdDropped,
         Self::CodexUnsortedToolSchemaKeys,
         Self::CodexResumedDeltaCleared,
         Self::CodexFactsSessionIdUnrestored,
@@ -219,6 +223,8 @@ impl PromptCacheMutation {
             }
             Self::CodexPromptCacheRetentionDropped => "codex_prompt_cache_retention_dropped",
             Self::CodexPromptCacheTtlDropped => "codex_prompt_cache_ttl_dropped",
+            Self::CodexReasoningSummaryDropped => "codex_reasoning_summary_dropped",
+            Self::CodexReasoningSummaryPartIdDropped => "codex_reasoning_summary_part_id_dropped",
             Self::CodexUnsortedToolSchemaKeys => "codex_unsorted_tool_schema_keys",
             Self::CodexResumedDeltaCleared => "codex_resumed_delta_cleared",
             Self::CodexFactsSessionIdUnrestored => "codex_facts_session_id_unrestored",
@@ -436,6 +442,16 @@ impl PromptCacheMutation {
             Self::CodexPromptCacheTtlDropped => {
                 nanocode_backend_codex::client::sim::mutate(
                     nanocode_backend_codex::client::sim::Mutation::PromptCacheTtlDropped,
+                );
+            }
+            Self::CodexReasoningSummaryDropped => {
+                nanocode_backend_codex::client::sim::mutate(
+                    nanocode_backend_codex::client::sim::Mutation::ReasoningSummaryDropped,
+                );
+            }
+            Self::CodexReasoningSummaryPartIdDropped => {
+                nanocode_backend_codex::client::sim::mutate(
+                    nanocode_backend_codex::client::sim::Mutation::ReasoningSummaryPartIdDropped,
                 );
             }
             Self::CodexUnsortedToolSchemaKeys => {

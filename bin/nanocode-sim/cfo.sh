@@ -1056,6 +1056,8 @@ default_table='
 1 canary_prompt_cache_pi_resume_drops_developer_message canary:8 --scenario prompt_cache --mutation pi_resume_drops_developer_message
 1 canary_prompt_cache_claude_subscription_drops_default_one_hour_cache canary:8 --scenario prompt_cache --mutation claude_subscription_drops_default_one_hour_cache
 1 canary_prompt_cache_codex_prompt_cache_ttl_dropped canary:8 --scenario prompt_cache --mutation codex_prompt_cache_ttl_dropped
+1 canary_prompt_cache_codex_reasoning_summary_dropped canary:8 --scenario prompt_cache --mutation codex_reasoning_summary_dropped
+1 canary_prompt_cache_codex_reasoning_summary_part_id_dropped canary:8 --scenario prompt_cache --mutation codex_reasoning_summary_part_id_dropped
 1 canary_prompt_cache_pi_short_retention_emits_long_cache canary:8 --scenario prompt_cache --mutation pi_short_retention_emits_long_cache
 1 canary_prompt_cache_pi_subscription_uses_top_level_instructions canary:8 --scenario prompt_cache --mutation pi_subscription_uses_top_level_instructions
 1 canary_prompt_cache_pi_openai_function_call_omits_status canary:8 --scenario prompt_cache --mutation pi_openai_function_call_omits_status

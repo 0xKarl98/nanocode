@@ -11,15 +11,16 @@ use std::{
 };
 
 use nanocode::{
-    Agent, ForkRequest, FunctionTool, OpenAi, PromptRequest, ServiceTier, Thinking, Tools,
+    Agent, CodexHarness, CustomModel, ForkRequest, FunctionTool, HarnessFamily, ModelSelection,
+    Nanocode, OpenAi, PromptRequest, ReasoningSummary, ServiceTier, Thinking, Tools,
 };
 use nanocode_agent::TurnLog as _;
 use nanocode_backend_codex::{
     BuilderBackend, CodexBuilder,
     client::{
-        ContentItem, FunctionOutputBody, FunctionOutputContent, MessageRole, Model, ModelConfig,
-        OpenAiAuth, PromptCacheRetention, PromptCacheTtl, ResponseItem, ResponsesHistory,
-        ToolDefinition,
+        AgentEventKind, ContentItem, FunctionOutputBody, FunctionOutputContent, MessageRole, Model,
+        ModelConfig, OpenAiAuth, PromptCacheRetention, PromptCacheTtl, ResponseItem,
+        ResponsesHistory, ToolDefinition,
         responses::{JsonSchema, RenderTemplate, RequestProfile},
         session::SessionId,
         transport::{
@@ -66,6 +67,8 @@ pub fn run(
 ) -> Result<(), String> {
     check_prompt_cache_retention_dropped(seed, digest, stats)?;
     check_prompt_cache_ttl_dropped(seed, digest, stats)?;
+    check_reasoning_summary_opt_in(seed, digest, stats)?;
+    check_reasoning_summary_parts_distinct(seed, digest, stats)?;
     check_unsorted_tool_schema_keys(seed, digest, stats)?;
     check_resumed_delta_cleared(seed, digest, stats)?;
     check_facts_session_id_unrestored(seed, digest, stats)?;
@@ -214,6 +217,7 @@ enum HttpPlan {
         response_id: String,
         text: String,
     },
+    ResponsesEvents(Vec<Value>),
     ResponsesCustomToolCall {
         response_id: String,
         call_id: String,
@@ -318,6 +322,22 @@ impl SimWire {
     }
 }
 
+fn responses_sse_events(events: &[Value]) -> Vec<u8> {
+    let mut out = String::new();
+    for event in events {
+        let ty = event
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        out.push_str("event: ");
+        out.push_str(ty);
+        out.push_str("\ndata: ");
+        out.push_str(&event.to_string());
+        out.push_str("\n\n");
+    }
+    out.into_bytes()
+}
+
 fn responses_sse_with_usage(response_id: &str, item: Value, usage: Value) -> Vec<u8> {
     let events = [
         json!({ "type": "response.created", "response": { "id": response_id } }),
@@ -332,19 +352,7 @@ fn responses_sse_with_usage(response_id: &str, item: Value, usage: Value) -> Vec
             }
         }),
     ];
-    let mut out = String::new();
-    for event in events {
-        let ty = event
-            .get("type")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        out.push_str("event: ");
-        out.push_str(ty);
-        out.push_str("\ndata: ");
-        out.push_str(&event.to_string());
-        out.push_str("\n\n");
-    }
-    out.into_bytes()
+    responses_sse_events(&events)
 }
 
 fn responses_sse(response_id: &str, item: Value) -> Vec<u8> {
@@ -530,6 +538,7 @@ impl HostTransport for ArcSimWire {
                     });
                     responses_sse(&response_id, item)
                 }
+                Some(HttpPlan::ResponsesEvents(events)) => responses_sse_events(&events),
                 Some(HttpPlan::ResponsesCustomToolCall {
                     response_id,
                     call_id,
@@ -3526,6 +3535,379 @@ fn check_compaction_usage_reported(
     feed_bytes(digest, recorded.0.as_bytes());
     feed_bytes(digest, recorded.1.as_bytes());
     feed_bytes(digest, recorded.2.as_bytes());
+    stats.codex_checks += 1;
+    Ok(())
+}
+
+fn check_reasoning_summary_opt_in(
+    seed: u64,
+    digest: &mut u64,
+    stats: &mut PromptCacheStats,
+) -> Result<(), String> {
+    const GPT6_MODELS: &[Model] = &[
+        Model::Astra63,
+        Model::Astra62,
+        Model::Sol62,
+        Model::Astra,
+        Model::Sol,
+        Model::Terra,
+        Model::Luna,
+        Model::DaybreakBlue,
+    ];
+    let mut rng = Rng::derive(seed, "codex-check-reasoning-summary");
+    let model = GPT6_MODELS[rng.pick(GPT6_MODELS.len())];
+    let mut modes = [
+        ReasoningSummary::Auto,
+        ReasoningSummary::Concise,
+        ReasoningSummary::Detailed,
+    ];
+    shuffle_slice(&mut rng, &mut modes);
+    let clock = Clock::new();
+    let wire = SimWire::new(Arc::clone(&clock));
+    let total_requests = 4 + modes.len() * 2;
+    for index in 0..total_requests {
+        wire.push_http(HttpPlan::ResponsesText {
+            response_id: format!("resp_rs_{seed}_{index}"),
+            text: format!("ack-rs-{index}"),
+        });
+    }
+
+    let wire_run = Arc::clone(&wire);
+    run_to_completion(seed ^ 0x1626, &clock, async move {
+        let default_builder_client = base_openai_https(&wire_run, model, false)?;
+        let (agent, _events) = default_builder_client
+            .into_builder()
+            .workspace(sim_workspace())
+            .tools(direct_empty_tools())
+            .build()
+            .map_err(|err| format!("default builder build: {err}"))?;
+        let _ = run_turn(&agent, "default builder", "rs-def-builder").await?;
+
+        let env = SimGateEnv::new(&format!("codex-rs-def-{seed}"))?;
+        let default_harness_client = base_openai_https(&wire_run, model, false)?;
+        let runtime = Nanocode::builder()
+            .runner_management(false)
+            .without_cua()
+            .gates(Arc::clone(&env.facts))
+            .workspace(sim_workspace())
+            .tools(direct_empty_tools())
+            .openai(CodexHarness::new(default_harness_client).direct_tools_for(|_| true))
+            .build()
+            .map_err(|err| format!("default harness runtime: {err}"))?;
+        let (agent, _events) = runtime
+            .spawn()
+            .harness_model(ModelSelection::new(HarnessFamily::Codex, model.as_str()))
+            .build()
+            .await
+            .map_err(|err| format!("default harness agent: {err}"))?;
+        let _ = run_turn(&agent, "default harness", "rs-def-harness").await?;
+        agent.shutdown().await.map_err(|err| err.to_string())?;
+
+        let custom_model = Model::Custom(CustomModel::new("custom-codex-summary-model"));
+        let custom_client = base_openai_https(&wire_run, custom_model, false)?;
+        let (agent, _events) = custom_client
+            .into_builder()
+            .workspace(sim_workspace())
+            .tools(direct_empty_tools())
+            .build()
+            .map_err(|err| format!("custom builder build: {err}"))?;
+        let _ = run_turn(&agent, "custom default", "rs-custom-def").await?;
+
+        let openai_opt_in = OpenAi::builder(OpenAiAuth::api_key("sk-sim"))
+            .api_base_url(API_BASE)
+            .transport(ResponsesTransport::Https)
+            .model(model)
+            .store(false)
+            .websocket_warmup(false)
+            .reasoning_summary(ReasoningSummary::Concise)
+            .host_transport(ArcSimWire(Arc::clone(&wire_run)))
+            .build()
+            .map_err(|err| format!("openai opt-in build: {err}"))?;
+        let (agent, _events) = openai_opt_in
+            .into_builder()
+            .workspace(sim_workspace())
+            .tools(direct_empty_tools())
+            .build()
+            .map_err(|err| format!("openai opt-in agent: {err}"))?;
+        let _ = run_turn(&agent, "openai opt-in", "rs-openai-opt").await?;
+
+        for summary in modes {
+            let client = base_openai_https(&wire_run, model, false)?;
+            let (agent, _events) = client
+                .into_builder()
+                .workspace(sim_workspace())
+                .tools(direct_empty_tools())
+                .reasoning_summary(summary)
+                .build()
+                .map_err(|err| format!("opt-in builder build: {err}"))?;
+            let _ = run_turn(&agent, "builder opt-in", "rs-builder-opt").await?;
+        }
+
+        for (idx, summary) in modes.into_iter().enumerate() {
+            let env = SimGateEnv::new(&format!("codex-rs-opt-{seed}-{idx}"))?;
+            let client = base_openai_https(&wire_run, model, false)?;
+            let runtime = Nanocode::builder()
+                .runner_management(false)
+                .without_cua()
+                .gates(Arc::clone(&env.facts))
+                .workspace(sim_workspace())
+                .tools(direct_empty_tools())
+                .openai(
+                    CodexHarness::new(client)
+                        .direct_tools_for(|_| true)
+                        .reasoning_summary(summary),
+                )
+                .build()
+                .map_err(|err| format!("opt-in harness runtime: {err}"))?;
+            let (agent, _events) = runtime
+                .spawn()
+                .harness_model(ModelSelection::new(HarnessFamily::Codex, model.as_str()))
+                .build()
+                .await
+                .map_err(|err| format!("opt-in harness agent: {err}"))?;
+            let _ = run_turn(&agent, "harness opt-in", "rs-harness-opt").await?;
+            agent.shutdown().await.map_err(|err| err.to_string())?;
+        }
+        Ok(())
+    })?;
+
+    let reqs = wire.http_requests();
+    if reqs.len() != total_requests {
+        return Err(format!(
+            "codex_reasoning_summary_dropped: expected {total_requests} requests, got {}",
+            reqs.len()
+        ));
+    }
+    let mut expected: Vec<Option<&str>> = vec![None, None, Some("auto"), Some("concise")];
+    for summary in modes {
+        expected.push(Some(summary.as_str()));
+    }
+    for summary in modes {
+        expected.push(Some(summary.as_str()));
+    }
+    for (index, (req, want)) in reqs.iter().zip(expected).enumerate() {
+        let got = req.json.pointer("/reasoning/summary").and_then(Value::as_str);
+        if got != want {
+            return Err(format!(
+                "codex_reasoning_summary_dropped: request {index} for {model} expected reasoning.summary={want:?}, got {got:?}"
+            ));
+        }
+        feed_bytes(digest, req.body.as_bytes());
+    }
+    stats.codex_checks += 1;
+    Ok(())
+}
+
+fn check_reasoning_summary_parts_distinct(
+    seed: u64,
+    digest: &mut u64,
+    stats: &mut PromptCacheStats,
+) -> Result<(), String> {
+    let clock = Clock::new();
+    let wire = SimWire::new(Arc::clone(&clock));
+    let response_id = format!("resp_rs_parts_{seed}");
+    let rs_one = format!("rs_one_{seed}");
+    let rs_two = format!("rs_two_{seed}");
+    let part0_a = "**Checking ";
+    let part0_b = "A-seat cases**";
+    let part0 = format!("{part0_a}{part0_b}");
+    let part1 = "**Reading the next section**";
+    let part2 = "**Checking candidate orderings**";
+    let part_two_item = "**Confirming final answer**";
+    wire.push_http(HttpPlan::ResponsesEvents(vec![
+        json!({ "type": "response.created", "response": { "id": response_id } }),
+        json!({
+            "type": "response.output_item.added",
+            "output_index": 0,
+            "item": { "type": "reasoning", "id": rs_one, "summary": [] }
+        }),
+        json!({
+            "type": "response.reasoning_summary_part.added",
+            "output_index": 0,
+            "item_id": rs_one,
+            "summary_index": 0,
+            "part": { "type": "summary_text", "text": "" }
+        }),
+        json!({
+            "type": "response.reasoning_summary_text.delta",
+            "output_index": 0,
+            "item_id": rs_one,
+            "summary_index": 0,
+            "delta": part0_a
+        }),
+        json!({
+            "type": "response.reasoning_summary_text.delta",
+            "output_index": 0,
+            "item_id": rs_one,
+            "summary_index": 0,
+            "delta": part0_b
+        }),
+        json!({
+            "type": "response.reasoning_summary_text.done",
+            "output_index": 0,
+            "item_id": rs_one,
+            "summary_index": 0,
+            "text": part0
+        }),
+        json!({
+            "type": "response.reasoning_summary_part.added",
+            "output_index": 0,
+            "item_id": rs_one,
+            "summary_index": 1,
+            "part": { "type": "summary_text", "text": "" }
+        }),
+        json!({
+            "type": "response.reasoning_summary_text.delta",
+            "output_index": 0,
+            "item_id": rs_one,
+            "summary_index": 1,
+            "delta": part1
+        }),
+        json!({
+            "type": "response.reasoning_summary_text.done",
+            "output_index": 0,
+            "item_id": rs_one,
+            "summary_index": 1,
+            "text": part1
+        }),
+        json!({
+            "type": "response.reasoning_summary_part.added",
+            "output_index": 0,
+            "item_id": rs_one,
+            "summary_index": 2,
+            "part": { "type": "summary_text", "text": "" }
+        }),
+        json!({
+            "type": "response.reasoning_summary.delta",
+            "output_index": 0,
+            "item_id": rs_one,
+            "delta": part2
+        }),
+        json!({
+            "type": "response.output_item.done",
+            "output_index": 0,
+            "item": {
+                "type": "reasoning",
+                "id": rs_one,
+                "summary": [
+                    { "type": "summary_text", "text": part0 },
+                    { "type": "summary_text", "text": part1 },
+                    { "type": "summary_text", "text": part2 }
+                ]
+            }
+        }),
+        json!({
+            "type": "response.output_item.added",
+            "output_index": 1,
+            "item": { "type": "reasoning", "id": rs_two, "summary": [] }
+        }),
+        json!({
+            "type": "response.reasoning_summary_part.added",
+            "output_index": 1,
+            "item_id": rs_two,
+            "summary_index": 0,
+            "part": { "type": "summary_text", "text": "" }
+        }),
+        json!({
+            "type": "response.reasoning_summary_text.delta",
+            "output_index": 1,
+            "item_id": rs_two,
+            "summary_index": 0,
+            "delta": part_two_item
+        }),
+        json!({
+            "type": "response.output_item.done",
+            "output_index": 1,
+            "item": {
+                "type": "reasoning",
+                "id": rs_two,
+                "summary": [{ "type": "summary_text", "text": part_two_item }]
+            }
+        }),
+        json!({
+            "type": "response.output_item.done",
+            "output_index": 2,
+            "item": {
+                "type": "message",
+                "id": format!("msg_{response_id}"),
+                "role": "assistant",
+                "content": [{ "type": "output_text", "text": "done-parts" }]
+            }
+        }),
+        json!({
+            "type": "response.completed",
+            "response": {
+                "id": response_id,
+                "status": "completed",
+                "output": [],
+                "usage": { "input_tokens": 12, "output_tokens": 6, "total_tokens": 18 }
+            }
+        }),
+    ]));
+
+    let wire_run = Arc::clone(&wire);
+    let parts = run_to_completion(seed ^ 0x1627, &clock, async move {
+        let env = SimGateEnv::new(&format!("codex-rs-parts-{seed}"))?;
+        let client = base_openai_https(&wire_run, Model::Sol, false)?;
+        let runtime = Nanocode::builder()
+            .runner_management(false)
+            .without_cua()
+            .gates(Arc::clone(&env.facts))
+            .workspace(sim_workspace())
+            .tools(direct_empty_tools())
+            .openai(
+                CodexHarness::new(client)
+                    .direct_tools_for(|_| true)
+                    .reasoning_summary(ReasoningSummary::Auto),
+            )
+            .build()
+            .map_err(|err| format!("parts harness runtime: {err}"))?;
+        let (agent, mut events) = runtime
+            .spawn()
+            .harness_model(ModelSelection::new(HarnessFamily::Codex, Model::Sol.as_str()))
+            .build()
+            .await
+            .map_err(|err| format!("parts harness agent: {err}"))?;
+        let reply = run_turn(&agent, "multi-part reasoning", "rs-parts").await?;
+        agent.shutdown().await.map_err(|err| err.to_string())?;
+        if reply != "done-parts" {
+            return Err(format!("unexpected reply: {reply}"));
+        }
+        let mut grouped: Vec<(Option<String>, String)> = Vec::new();
+        while let Some(event) = events.try_recv() {
+            if event.kind != AgentEventKind::ReasoningSummaryDelta {
+                continue;
+            }
+            let delta = event
+                .text_delta()
+                .ok_or_else(|| "reasoning summary delta missing text_delta".to_owned())?
+                .map_err(|err| format!("decode reasoning summary delta: {err}"))?;
+            let id = delta.item_id.map(std::borrow::Cow::into_owned);
+            match grouped.last_mut() {
+                Some((last_id, text)) if *last_id == id => text.push_str(&delta.text),
+                _ => grouped.push((id, delta.text.into_owned())),
+            }
+        }
+        Ok(grouped)
+    })?;
+
+    let expected = vec![
+        (Some(format!("{rs_one}:summary:0")), part0),
+        (Some(format!("{rs_one}:summary:1")), part1.to_owned()),
+        (Some(format!("{rs_one}:summary:2")), part2.to_owned()),
+        (Some(format!("{rs_two}:summary:0")), part_two_item.to_owned()),
+    ];
+    if parts != expected {
+        return Err(format!(
+            "codex_reasoning_summary_part_id_dropped: live reasoning summary parts mismatched: expected {expected:?}, got {parts:?}"
+        ));
+    }
+    for (id, text) in &parts {
+        if let Some(id) = id {
+            feed_bytes(digest, id.as_bytes());
+        }
+        feed_bytes(digest, text.as_bytes());
+    }
     stats.codex_checks += 1;
     Ok(())
 }

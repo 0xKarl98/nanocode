@@ -104,6 +104,25 @@ impl PromptCacheTtl {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReasoningSummary {
+    Auto,
+    Concise,
+    Detailed,
+}
+
+impl ReasoningSummary {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Concise => "concise",
+            Self::Detailed => "detailed",
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct ModelConfig {
     pub model: Model,
@@ -113,6 +132,8 @@ pub struct ModelConfig {
     pub auth: OpenAiAuth,
 
     pub reasoning_mode: ReasoningMode,
+
+    pub reasoning_summary: Option<ReasoningSummary>,
 
     pub thinking: Thinking,
 
@@ -462,6 +483,7 @@ impl ModelConfig {
             model_id_prefix: None,
             auth: OpenAiAuth::api_key(String::new()),
             reasoning_mode: ReasoningMode::default(),
+            reasoning_summary: None,
             thinking: Thinking::default(),
             thinking_explicit: false,
             service_tier: ServiceTier::Standard,

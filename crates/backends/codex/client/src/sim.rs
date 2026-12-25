@@ -24,6 +24,8 @@ pub enum Mutation {
     RetainedFileUncharged,
     RejectedRetried,
     InvalidPayloadEchoesRawEvent,
+    ReasoningSummaryDropped,
+    ReasoningSummaryPartIdDropped,
 }
 
 static MUTATION: AtomicU8 = AtomicU8::new(Mutation::None as u8);
