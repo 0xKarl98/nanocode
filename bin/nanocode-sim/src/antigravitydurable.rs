@@ -150,10 +150,12 @@ pub enum AntigravityMutation {
     UnsentCellMoved,
     UnsentCellAnyOutcome,
     CompositeRecoverShortCircuitsUnsent,
+    CompositeMissReturnsUnsent,
+    CompositeRefusalReturnsUnknown,
 }
 
 impl AntigravityMutation {
-    const ALL: [Self; 76] = [
+    const ALL: [Self; 78] = [
         Self::None,
         Self::MovedForgetsResults,
         Self::ReplayReruns,
@@ -230,6 +232,8 @@ impl AntigravityMutation {
         Self::UnsentCellMoved,
         Self::UnsentCellAnyOutcome,
         Self::CompositeRecoverShortCircuitsUnsent,
+        Self::CompositeMissReturnsUnsent,
+        Self::CompositeRefusalReturnsUnknown,
     ];
 
     pub fn parse(name: &str) -> Option<Self> {
@@ -318,6 +322,8 @@ impl AntigravityMutation {
             Self::CompositeRecoverShortCircuitsUnsent => {
                 "antigravity_composite_recover_short_circuits_unsent"
             }
+            Self::CompositeMissReturnsUnsent => "antigravity_composite_miss_returns_unsent",
+            Self::CompositeRefusalReturnsUnknown => "antigravity_composite_refusal_returns_unknown",
         }
     }
 
@@ -379,6 +385,8 @@ impl AntigravityMutation {
             Self::UnsentCellMoved => Production::UnsentCellMoved,
             Self::UnsentCellAnyOutcome => Production::UnsentCellAnyOutcome,
             Self::CompositeRecoverShortCircuitsUnsent
+            | Self::CompositeMissReturnsUnsent
+            | Self::CompositeRefusalReturnsUnknown
             | Self::RoutedSessionIdDropped
             | Self::NeonAliasUnresolved
             | Self::RetryHintKept
@@ -421,6 +429,12 @@ impl AntigravityMutation {
         match self {
             Self::CompositeRecoverShortCircuitsUnsent => {
                 nanocode_code_mode::sim::Mutation::RecoverShortCircuitsUnsent
+            }
+            Self::CompositeMissReturnsUnsent => {
+                nanocode_code_mode::sim::Mutation::CompositeMissReturnsUnsent
+            }
+            Self::CompositeRefusalReturnsUnknown => {
+                nanocode_code_mode::sim::Mutation::CompositeRefusalReturnsUnknown
             }
             _ => nanocode_code_mode::sim::Mutation::None,
         }
@@ -527,7 +541,9 @@ impl AntigravityMutation {
             | Self::UnsentCellMoved
             | Self::UnsentCellAnyOutcome
             | Self::LocalSettlementUnlogged
-            | Self::CompositeRecoverShortCircuitsUnsent => Types::None,
+            | Self::CompositeRecoverShortCircuitsUnsent
+            | Self::CompositeMissReturnsUnsent
+            | Self::CompositeRefusalReturnsUnknown => Types::None,
         }
     }
 
@@ -1704,9 +1720,9 @@ fn simulate(seed: u64, mutation: AntigravityMutation) -> Outcome {
     digest = fnv(digest, &calls.to_le_bytes());
     wrong.extend(errors);
     let (calls, errors) = unsent_cell::simulate(seed);
-    stats.cases += 15;
-    stats.epochs += 30;
-    stats.crashes += 15;
+    stats.cases += unsent_cell::CASES;
+    stats.epochs += unsent_cell::CASES * 2;
+    stats.crashes += unsent_cell::CASES;
     stats.model_calls += calls;
     digest = fnv(digest, &calls.to_le_bytes());
     wrong.extend(errors);

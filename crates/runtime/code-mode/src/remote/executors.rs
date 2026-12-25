@@ -1361,10 +1361,7 @@ impl CodeModeExecutors {
         })
     }
 
-    fn recovery_routes(
-        &self,
-        placement: Placement,
-    ) -> (Vec<(Arc<str>, Arc<dyn CodeModeHost>)>, bool) {
+    fn recovery_routes(&self, placement: Placement) -> RecoveryRoutes {
         let mut routes = Vec::new();
         let mut uncertain = match placement {
             Placement::Hand(HandRoute {
@@ -1397,8 +1394,13 @@ impl CodeModeExecutors {
                 }
             }
         });
-        (routes, uncertain)
+        RecoveryRoutes { routes, uncertain }
     }
+}
+
+struct RecoveryRoutes {
+    routes: Vec<(Arc<str>, Arc<dyn CodeModeHost>)>,
+    uncertain: bool,
 }
 
 impl CodeModeHost for CodeModeExecutors {
@@ -1527,8 +1529,12 @@ impl CodeModeHost for CodeModeExecutors {
     ) -> HostFuture<'a, Result<Option<CodeModeExecution>, CodeModeHostError>> {
         Box::pin(async move {
             let placement = self.ready_placement(context.session_id()).await;
-            let (routes, mut uncertain) = self.recovery_routes(placement);
-            let mut unsent = None;
+            let RecoveryRoutes {
+                routes,
+                mut uncertain,
+            } = self.recovery_routes(placement);
+            let mut refusal = None;
+            let mut unrecorded = None;
             let mut non_unsent = None;
             for (name, host) in routes {
                 match host.recover(context).await {
@@ -1541,7 +1547,11 @@ impl CodeModeHost for CodeModeExecutors {
                         if crate::sim::mutated(crate::sim::Mutation::RecoverShortCircuitsUnsent) {
                             return Err(error);
                         }
-                        unsent.get_or_insert(error);
+                        if error.is_unrecorded() {
+                            unrecorded.get_or_insert(error);
+                        } else {
+                            refusal.get_or_insert(error);
+                        }
                     }
                     Err(error) => {
                         uncertain = true;
@@ -1549,8 +1559,17 @@ impl CodeModeHost for CodeModeExecutors {
                     }
                 }
             }
-            if !uncertain && let Some(error) = unsent {
-                return Err(error);
+            if !uncertain {
+                if let Some(error) = refusal
+                    && !crate::sim::mutated(crate::sim::Mutation::CompositeRefusalReturnsUnknown)
+                {
+                    return Err(error);
+                }
+                if crate::sim::mutated(crate::sim::Mutation::CompositeMissReturnsUnsent)
+                    && let Some(error) = unrecorded
+                {
+                    return Err(error);
+                }
             }
             if let Some(error) = non_unsent {
                 return Err(error);
