@@ -109,7 +109,7 @@ default_table='
 1 canary_drop_cancelled_prompt canary:100 --scenario runtime --mutation drop-cancelled-prompt
 1 canary_runtime_prompt_unacked canary:16 --scenario runtime --store log --mutation prompt-unacked
 1 canary_runtime_resumed_order_lost canary:100 --scenario runtime --store log --children remote --mutation resumed-order-lost
-1 canary_runtime_close_by_prompt canary:256 --scenario runtime --store log --children remote --mutation close-by-prompt
+1 canary_runtime_close_by_prompt canary:512 --scenario runtime --store log --children remote --mutation close-by-prompt
 1 canary_websocket_corrupt_payload canary --scenario websocket --mutation corrupt_payload
 1 canary_websocket_drop_client_byte canary --scenario websocket --mutation drop_client_byte
 1 canary_websocket_hold_eof canary --scenario websocket --mutation hold_eof
@@ -339,6 +339,7 @@ default_table='
 1 canary_codex_cancel_leaves_tool_unsettled canary:4 --scenario steer_carry --mutation codex_cancel_leaves_tool_unsettled
 1 canary_claude_facts_stale_fold_kept canary:16 --scenario steer_carry --mutation claude_facts_stale_fold_kept
 1 canary_claude_max_tokens_keeps_thinking canary:8 --scenario steer_carry --mutation claude_max_tokens_keeps_thinking
+1 canary_claude_prompt_image_unbounded canary:4 --scenario steer_carry --mutation claude_prompt_image_unbounded
 1 canary_codex_facts_stale_fold_kept canary:16 --scenario steer_carry --mutation codex_facts_stale_fold_kept
 1 canary_codex_continuation_unrestored canary:16 --scenario steer_carry --mutation codex_continuation_unrestored
 1 canary_codex_result_untruncated canary:16 --scenario steer_carry --mutation codex_result_untruncated

@@ -113,6 +113,7 @@ pub enum Mutation {
     SeededHistoryRefused,
     HeadlessHandHoldIgnoresSteer,
     CancelLeavesToolUnsettled,
+    PromptImageUnbounded,
 }
 
 static MUTATION: AtomicU8 = AtomicU8::new(Mutation::None as u8);
