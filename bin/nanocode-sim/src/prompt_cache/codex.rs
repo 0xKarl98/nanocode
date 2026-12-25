@@ -13,6 +13,7 @@ use std::{
 use nanocode::{
     Agent, ForkRequest, FunctionTool, OpenAi, PromptRequest, ServiceTier, Thinking, Tools,
 };
+use nanocode_agent::TurnLog as _;
 use nanocode_backend_codex::{
     BuilderBackend, CodexBuilder,
     client::{
@@ -81,6 +82,7 @@ pub fn run(
     check_anthropic_pdf_document(seed, digest, stats)?;
     check_code_mode_view_pdf(seed, digest, stats)?;
     check_pdf_compaction_budget(seed, digest, stats)?;
+    check_compaction_usage_reported(seed, digest, stats)?;
     Ok(())
 }
 
@@ -231,6 +233,11 @@ enum HttpPlan {
         id: String,
         summary: String,
     },
+    ResponsesItem {
+        response_id: String,
+        item: Value,
+        usage: Value,
+    },
 }
 
 #[derive(Clone)]
@@ -311,7 +318,7 @@ impl SimWire {
     }
 }
 
-fn responses_sse(response_id: &str, item: Value) -> Vec<u8> {
+fn responses_sse_with_usage(response_id: &str, item: Value, usage: Value) -> Vec<u8> {
     let events = [
         json!({ "type": "response.created", "response": { "id": response_id } }),
         json!({ "type": "response.output_item.done", "output_index": 0, "item": item }),
@@ -321,7 +328,7 @@ fn responses_sse(response_id: &str, item: Value) -> Vec<u8> {
                 "id": response_id,
                 "status": "completed",
                 "output": [],
-                "usage": { "input_tokens": 12, "output_tokens": 6, "total_tokens": 18 }
+                "usage": usage
             }
         }),
     ];
@@ -338,6 +345,14 @@ fn responses_sse(response_id: &str, item: Value) -> Vec<u8> {
         out.push_str("\n\n");
     }
     out.into_bytes()
+}
+
+fn responses_sse(response_id: &str, item: Value) -> Vec<u8> {
+    responses_sse_with_usage(
+        response_id,
+        item,
+        json!({ "input_tokens": 12, "output_tokens": 6, "total_tokens": 18 }),
+    )
 }
 
 fn chat_sse(id: &str, text: &str) -> Vec<u8> {
@@ -557,6 +572,11 @@ impl HostTransport for ArcSimWire {
                 })
                 .to_string()
                 .into_bytes(),
+                Some(HttpPlan::ResponsesItem {
+                    response_id,
+                    item,
+                    usage,
+                }) => responses_sse_with_usage(&response_id, item, usage),
                 None => {
                     return Err(HostError::new("no scripted http plan remaining"));
                 }
@@ -625,7 +645,7 @@ impl SimGateEnv {
         })
     }
 
-    fn reopen_store(&self, state_id: &str) -> Result<SharedStore, String> {
+    fn reopen_facts(&self, state_id: &str) -> Result<Arc<GateFacts>, String> {
         let facts = Arc::new(GateFacts::new(GateConfig {
             store: Arc::clone(&self.gates) as SharedGates,
             policy: Policy {
@@ -645,6 +665,11 @@ impl SimGateEnv {
                     as Arc<dyn nanocode_gates::Extract>),
             )
             .map_err(|err| format!("rebind codex extract: {err}"))?;
+        Ok(facts)
+    }
+
+    fn reopen_store(&self, state_id: &str) -> Result<SharedStore, String> {
+        let facts = self.reopen_facts(state_id)?;
         SharedStore::new(GateStateStore::new(facts))
             .map_err(|err| format!("SharedStore::new reopen: {err}"))
     }
@@ -2895,6 +2920,612 @@ fn check_code_mode_view_pdf(
         ));
     }
     feed_bytes(digest, second.body.as_bytes());
+    stats.codex_checks += 1;
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+struct ExpectedCallUsage {
+    input: u64,
+    cached: u64,
+    cache_write: u64,
+    output: u64,
+    reasoning: u64,
+}
+
+impl ExpectedCallUsage {
+    const fn total(self) -> u64 {
+        self.input + self.output
+    }
+
+    const fn add(self, other: Self) -> Self {
+        Self {
+            input: self.input + other.input,
+            cached: self.cached + other.cached,
+            cache_write: self.cache_write + other.cache_write,
+            output: self.output + other.output,
+            reasoning: self.reasoning + other.reasoning,
+        }
+    }
+
+    fn wire_json(self) -> Value {
+        json!({
+            "input_tokens": self.input,
+            "input_tokens_details": {
+                "cached_tokens": self.cached,
+                "cache_write_tokens": self.cache_write
+            },
+            "output_tokens": self.output,
+            "output_tokens_details": {
+                "reasoning_tokens": self.reasoning
+            },
+            "total_tokens": self.total()
+        })
+    }
+}
+
+struct PingTool;
+
+impl Tool for PingTool {
+    fn definition(&self) -> nanocode_tool_runtime::ToolDefinition {
+        nanocode_tool_runtime::ToolDefinition::function(
+            "ping",
+            "Return pong",
+            json!({ "type": "object", "properties": {} }),
+        )
+    }
+
+    fn execute<'life0, 'life1, 'async_trait>(
+        &'life0 self,
+        _input: ToolInput,
+        _context: ToolContext<'life1>,
+    ) -> Pin<Box<dyn Future<Output = ToolResult> + Send + 'async_trait>>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        Self: 'async_trait,
+    {
+        Box::pin(async move { Ok(ToolOutput::text("pong")) })
+    }
+}
+
+fn assert_turn_usage(
+    label: &str,
+    actual: Option<&nanocode::TurnUsage>,
+    expected: ExpectedCallUsage,
+) -> Result<(), String> {
+    let usage = actual.ok_or_else(|| format!("{label}: missing turn usage"))?;
+    if usage.input_tokens() != expected.input
+        || usage.cached_input_tokens() != expected.cached
+        || usage.cache_write_input_tokens() != expected.cache_write
+        || usage.output_tokens() != expected.output
+        || usage.reasoning_output_tokens() != expected.reasoning
+        || usage.total_tokens() != expected.total()
+    {
+        return Err(format!(
+            "{label}: turn usage mismatch: got in={} cached={} write={} out={} reasoning={} total={}, expected in={} cached={} write={} out={} reasoning={} total={}",
+            usage.input_tokens(),
+            usage.cached_input_tokens(),
+            usage.cache_write_input_tokens(),
+            usage.output_tokens(),
+            usage.reasoning_output_tokens(),
+            usage.total_tokens(),
+            expected.input,
+            expected.cached,
+            expected.cache_write,
+            expected.output,
+            expected.reasoning,
+            expected.total(),
+        ));
+    }
+    Ok(())
+}
+
+fn parse_model_call_events(
+    events: &[nanocode_agent::LoggedEvent],
+) -> Result<Vec<(Option<String>, Value)>, String> {
+    let mut calls = Vec::new();
+    for logged in events {
+        let parsed: Value = serde_json::from_str(logged.event.get())
+            .map_err(|err| format!("parse logged event: {err}"))?;
+        if parsed["event"]["type"].as_str() == Some("model.call.completed") {
+            calls.push((logged.request_id.clone(), parsed["event"]["payload"].clone()));
+        }
+    }
+    Ok(calls)
+}
+
+fn assert_call_payload(
+    label: &str,
+    payload: &Value,
+    expected_model: &str,
+    expected: ExpectedCallUsage,
+) -> Result<(), String> {
+    if payload["model"].as_str() != Some(expected_model) {
+        return Err(format!(
+            "{label}: expected model {expected_model}, got {:?}",
+            payload["model"]
+        ));
+    }
+    if payload["status"].as_str() != Some("completed") {
+        return Err(format!(
+            "{label}: expected status completed, got {:?}",
+            payload["status"]
+        ));
+    }
+    let usage = &payload["usage"];
+    let input = usage["input_tokens"].as_u64().unwrap_or(0);
+    let cached = usage["input_tokens_details"]["cached_tokens"]
+        .as_u64()
+        .unwrap_or(0);
+    let cache_write = usage["input_tokens_details"]["cache_write_tokens"]
+        .as_u64()
+        .unwrap_or(0);
+    let output = usage["output_tokens"].as_u64().unwrap_or(0);
+    let reasoning = usage["output_tokens_details"]["reasoning_tokens"]
+        .as_u64()
+        .unwrap_or(0);
+    let total = usage["total_tokens"].as_u64().unwrap_or(0);
+    if input != expected.input
+        || cached != expected.cached
+        || cache_write != expected.cache_write
+        || output != expected.output
+        || reasoning != expected.reasoning
+        || total != expected.total()
+    {
+        return Err(format!(
+            "{label} (codex_compaction_usage_dropped): model.call.completed usage mismatch: got in={input} cached={cached} write={cache_write} out={output} reasoning={reasoning} total={total}, expected in={} cached={} write={} out={} reasoning={} total={}",
+            expected.input,
+            expected.cached,
+            expected.cache_write,
+            expected.output,
+            expected.reasoning,
+            expected.total(),
+        ));
+    }
+    Ok(())
+}
+
+fn check_compaction_usage_reported(
+    seed: u64,
+    digest: &mut u64,
+    stats: &mut PromptCacheStats,
+) -> Result<(), String> {
+    let mut rng = Rng::derive(seed, "codex-check-compaction-usage");
+    let clock = Clock::new();
+    let state_id = format!("codex-cmp-usage-{seed}-{:x}", rng.draw());
+    let auto_limit = 9_000_u64;
+
+    let t1_usage = ExpectedCallUsage {
+        input: 9_600 + (rng.draw() % 200),
+        cached: 0,
+        cache_write: 0,
+        output: 11 + (rng.draw() % 10),
+        reasoning: 0,
+    };
+    let pre_cmp_usage = ExpectedCallUsage {
+        input: 320 + (rng.draw() % 100),
+        cached: 110 + (rng.draw() % 50),
+        cache_write: 12 + (rng.draw() % 10),
+        output: 23 + (rng.draw() % 20),
+        reasoning: 5 + (rng.draw() % 10),
+    };
+    let t2_usage = ExpectedCallUsage {
+        input: 100 + (rng.draw() % 50),
+        cached: 20 + (rng.draw() % 20),
+        cache_write: 0,
+        output: 7 + (rng.draw() % 10),
+        reasoning: 2 + (rng.draw() % 5),
+    };
+    let t3_call1_usage = ExpectedCallUsage {
+        input: 9_500 + (rng.draw() % 200),
+        cached: 40 + (rng.draw() % 30),
+        cache_write: 0,
+        output: 15 + (rng.draw() % 10),
+        reasoning: 3 + (rng.draw() % 5),
+    };
+    let mid_cmp_usage = ExpectedCallUsage {
+        input: 410 + (rng.draw() % 100),
+        cached: 140 + (rng.draw() % 50),
+        cache_write: 8 + (rng.draw() % 10),
+        output: 31 + (rng.draw() % 20),
+        reasoning: 7 + (rng.draw() % 10),
+    };
+    let t3_call2_usage = ExpectedCallUsage {
+        input: 130 + (rng.draw() % 50),
+        cached: 30 + (rng.draw() % 20),
+        cache_write: 0,
+        output: 9 + (rng.draw() % 10),
+        reasoning: 1 + (rng.draw() % 4),
+    };
+    let explicit_cmp_usage = ExpectedCallUsage {
+        input: 512 + (rng.draw() % 100),
+        cached: 200 + (rng.draw() % 50),
+        cache_write: 16 + (rng.draw() % 10),
+        output: 41 + (rng.draw() % 20),
+        reasoning: 9 + (rng.draw() % 10),
+    };
+
+    let wire = SimWire::new(Arc::clone(&clock));
+    wire.push_http(HttpPlan::ResponsesItem {
+        response_id: format!("resp_cu_t1_{seed}"),
+        item: json!({
+            "type": "message",
+            "id": format!("msg_cu_t1_{seed}"),
+            "role": "assistant",
+            "content": [{ "type": "output_text", "text": "t1-ok" }]
+        }),
+        usage: t1_usage.wire_json(),
+    });
+    wire.push_http(HttpPlan::ResponsesItem {
+        response_id: format!("resp_cu_pre_{seed}"),
+        item: json!({
+            "type": "compaction",
+            "id": format!("cmp_pre_{seed}"),
+            "encrypted_content": format!("pre-summary-{seed}")
+        }),
+        usage: pre_cmp_usage.wire_json(),
+    });
+    wire.push_http(HttpPlan::ResponsesItem {
+        response_id: format!("resp_cu_t2_{seed}"),
+        item: json!({
+            "type": "message",
+            "id": format!("msg_cu_t2_{seed}"),
+            "role": "assistant",
+            "content": [{ "type": "output_text", "text": "t2-ok" }]
+        }),
+        usage: t2_usage.wire_json(),
+    });
+    wire.push_http(HttpPlan::ResponsesItem {
+        response_id: format!("resp_cu_t3a_{seed}"),
+        item: json!({
+            "type": "function_call",
+            "id": format!("fc_cu_t3_{seed}"),
+            "call_id": format!("call_cu_t3_{seed}"),
+            "name": "ping",
+            "arguments": "{}"
+        }),
+        usage: t3_call1_usage.wire_json(),
+    });
+    wire.push_http(HttpPlan::ResponsesItem {
+        response_id: format!("resp_cu_mid_{seed}"),
+        item: json!({
+            "type": "compaction",
+            "id": format!("cmp_mid_{seed}"),
+            "encrypted_content": format!("mid-summary-{seed}")
+        }),
+        usage: mid_cmp_usage.wire_json(),
+    });
+    wire.push_http(HttpPlan::ResponsesItem {
+        response_id: format!("resp_cu_t3b_{seed}"),
+        item: json!({
+            "type": "message",
+            "id": format!("msg_cu_t3b_{seed}"),
+            "role": "assistant",
+            "content": [{ "type": "output_text", "text": "t3-ok" }]
+        }),
+        usage: t3_call2_usage.wire_json(),
+    });
+    let wire_exp = SimWire::new(Arc::clone(&clock));
+    wire_exp.push_http(HttpPlan::ResponsesItem {
+        response_id: format!("resp_cu_expt1_{seed}"),
+        item: json!({
+            "type": "message",
+            "id": format!("msg_cu_expt1_{seed}"),
+            "role": "assistant",
+            "content": [{ "type": "output_text", "text": "exp-t1-ok" }]
+        }),
+        usage: t2_usage.wire_json(),
+    });
+    wire_exp.push_http(HttpPlan::ResponsesItem {
+        response_id: format!("resp_cu_exp_{seed}"),
+        item: json!({
+            "type": "compaction",
+            "id": format!("cmp_exp_{seed}"),
+            "encrypted_content": format!("exp-summary-{seed}")
+        }),
+        usage: explicit_cmp_usage.wire_json(),
+    });
+
+    let state_id_exp = format!("codex-cmp-usage-exp-{seed}-{:x}", rng.draw());
+    let wire_run = Arc::clone(&wire);
+    let wire_exp_run = Arc::clone(&wire_exp);
+    let recorded = run_to_completion(seed ^ 0x1592, &clock, async move {
+        let env = SimGateEnv::new(&state_id)?;
+        let openai = OpenAi::builder(OpenAiAuth::api_key("sk-sim"))
+            .api_base_url(API_BASE)
+            .transport(ResponsesTransport::Https)
+            .model(Model::Sol62)
+            .store(false)
+            .websocket_warmup(false)
+            .auto_compact_token_limit(auto_limit)
+            .host_transport(ArcSimWire(Arc::clone(&wire_run)))
+            .build()
+            .map_err(|err| format!("compaction usage openai build: {err}"))?;
+        let durable = env.open_durable(&state_id).await?;
+        let tools = Tools::builder()
+            .without_defaults()
+            .exposure(nanocode_tool_host::ToolExposure::DirectOnly)
+            .tool(PingTool)
+            .build()
+            .map_err(|err| format!("compaction usage tools build: {err}"))?;
+        let (agent, _events) = openai
+            .into_builder()
+            .workspace(sim_workspace())
+            .tools(tools)
+            .durability(durable)
+            .await
+            .map_err(|err| format!("compaction usage durability: {err}"))?
+            .build()
+            .map_err(|err| format!("compaction usage agent build: {err}"))?;
+
+        let gate_log = nanocode_agent::GateLog::open(env.facts.log(&state_id), &state_id)
+            .await
+            .map_err(|err| format!("open gate log: {err}"))?
+            .acknowledging(true);
+        let empty_meta =
+            RawValue::from_string("{}".to_owned()).map_err(|err| format!("meta raw: {err}"))?;
+
+        gate_log
+            .submit(&nanocode_agent::Submission {
+                request_id: "t1".to_owned(),
+                prompt: Prompt::new("turn 1"),
+                hand: None,
+                metadata: empty_meta.clone(),
+            })
+            .await
+            .map_err(|err| format!("submit t1: {err}"))?;
+        gate_log
+            .start("t1")
+            .await
+            .map_err(|err| format!("start t1: {err}"))?;
+        let t1 = agent
+            .prompt(PromptRequest::new("turn 1").request_id("t1"))
+            .await
+            .map_err(|err| format!("prompt t1: {err}"))?
+            .result()
+            .await
+            .map_err(|err| format!("turn t1 result: {err}"))?;
+        gate_log
+            .finish("t1", nanocode_agent::TurnState::Completed, &Map::new())
+            .await
+            .map_err(|err| format!("finish t1: {err}"))?;
+        assert_turn_usage("t1", t1.usage.as_ref(), t1_usage)?;
+
+        gate_log
+            .submit(&nanocode_agent::Submission {
+                request_id: "t2".to_owned(),
+                prompt: Prompt::new("turn 2"),
+                hand: None,
+                metadata: empty_meta.clone(),
+            })
+            .await
+            .map_err(|err| format!("submit t2: {err}"))?;
+        gate_log
+            .start("t2")
+            .await
+            .map_err(|err| format!("start t2: {err}"))?;
+        let t2 = agent
+            .prompt(PromptRequest::new("turn 2").request_id("t2"))
+            .await
+            .map_err(|err| format!("prompt t2: {err}"))?
+            .result()
+            .await
+            .map_err(|err| format!("turn t2 result: {err}"))?;
+        gate_log
+            .finish("t2", nanocode_agent::TurnState::Completed, &Map::new())
+            .await
+            .map_err(|err| format!("finish t2: {err}"))?;
+        assert_turn_usage("t2", t2.usage.as_ref(), pre_cmp_usage.add(t2_usage))?;
+
+        let t2_page = gate_log
+            .turn_page("t2", 0, 1_000)
+            .await
+            .map_err(|err| format!("turn_page t2: {err}"))?;
+        let t2_calls = parse_model_call_events(&t2_page.events)?;
+        if t2_calls.len() != 2 {
+            return Err(format!(
+                "pre-turn compaction: expected 2 model.call.completed events for t2, got {}",
+                t2_calls.len()
+            ));
+        }
+        assert_call_payload(
+            "pre-turn compaction",
+            &t2_calls[0].1,
+            Model::Sol62.as_str(),
+            pre_cmp_usage,
+        )?;
+        assert_call_payload(
+            "t2 generation",
+            &t2_calls[1].1,
+            Model::Sol62.as_str(),
+            t2_usage,
+        )?;
+
+        gate_log
+            .submit(&nanocode_agent::Submission {
+                request_id: "t3".to_owned(),
+                prompt: Prompt::new("turn 3"),
+                hand: None,
+                metadata: empty_meta,
+            })
+            .await
+            .map_err(|err| format!("submit t3: {err}"))?;
+        gate_log
+            .start("t3")
+            .await
+            .map_err(|err| format!("start t3: {err}"))?;
+        let t3 = agent
+            .prompt(PromptRequest::new("turn 3").request_id("t3"))
+            .await
+            .map_err(|err| format!("prompt t3: {err}"))?
+            .result()
+            .await
+            .map_err(|err| format!("turn t3 result: {err}"))?;
+        gate_log
+            .finish("t3", nanocode_agent::TurnState::Completed, &Map::new())
+            .await
+            .map_err(|err| format!("finish t3: {err}"))?;
+        assert_turn_usage(
+            "t3",
+            t3.usage.as_ref(),
+            t3_call1_usage.add(mid_cmp_usage).add(t3_call2_usage),
+        )?;
+
+        let t3_page = gate_log
+            .turn_page("t3", 0, 1_000)
+            .await
+            .map_err(|err| format!("turn_page t3: {err}"))?;
+        let t3_calls = parse_model_call_events(&t3_page.events)?;
+        if t3_calls.len() < 2 {
+            return Err(format!(
+                "mid-turn compaction: expected at least 2 model.call.completed events for t3, got {}",
+                t3_calls.len()
+            ));
+        }
+        let mid_idx = t3_calls.len() - 2;
+        assert_call_payload(
+            "mid-turn compaction",
+            &t3_calls[mid_idx].1,
+            Model::Sol62.as_str(),
+            mid_cmp_usage,
+        )?;
+        assert_call_payload(
+            "t3 final generation",
+            &t3_calls[mid_idx + 1].1,
+            Model::Sol62.as_str(),
+            t3_call2_usage,
+        )?;
+
+        drop(gate_log);
+        drop(agent);
+
+        let exp_env = SimGateEnv::new(&state_id_exp)?;
+        let exp_openai = OpenAi::builder(OpenAiAuth::api_key("sk-sim"))
+            .api_base_url(API_BASE)
+            .transport(ResponsesTransport::Https)
+            .model(Model::Sol62)
+            .store(false)
+            .websocket_warmup(false)
+            .host_transport(ArcSimWire(Arc::clone(&wire_exp_run)))
+            .build()
+            .map_err(|err| format!("explicit compaction openai build: {err}"))?;
+        let exp_durable = exp_env.open_durable(&state_id_exp).await?;
+        let (exp_agent, _exp_events) = exp_openai
+            .into_builder()
+            .workspace(sim_workspace())
+            .tools(direct_empty_tools())
+            .durability(exp_durable)
+            .await
+            .map_err(|err| format!("explicit compaction durability: {err}"))?
+            .build()
+            .map_err(|err| format!("explicit compaction agent build: {err}"))?;
+        let exp_log =
+            nanocode_agent::GateLog::open(exp_env.facts.log(&state_id_exp), &state_id_exp)
+                .await
+                .map_err(|err| format!("open explicit gate log: {err}"))?
+                .acknowledging(true);
+        let exp_meta =
+            RawValue::from_string("{}".to_owned()).map_err(|err| format!("exp meta raw: {err}"))?;
+        exp_log
+            .submit(&nanocode_agent::Submission {
+                request_id: "exp-t1".to_owned(),
+                prompt: Prompt::new("seed turn"),
+                hand: None,
+                metadata: exp_meta,
+            })
+            .await
+            .map_err(|err| format!("submit exp-t1: {err}"))?;
+        exp_log
+            .start("exp-t1")
+            .await
+            .map_err(|err| format!("start exp-t1: {err}"))?;
+        let exp_t1 = exp_agent
+            .prompt(PromptRequest::new("seed turn").request_id("exp-t1"))
+            .await
+            .map_err(|err| format!("prompt exp-t1: {err}"))?
+            .result()
+            .await
+            .map_err(|err| format!("turn exp-t1 result: {err}"))?;
+        exp_log
+            .finish("exp-t1", nanocode_agent::TurnState::Completed, &Map::new())
+            .await
+            .map_err(|err| format!("finish exp-t1: {err}"))?;
+        assert_turn_usage("exp-t1", exp_t1.usage.as_ref(), t2_usage)?;
+
+        exp_agent
+            .compact()
+            .await
+            .map_err(|err| format!("explicit compact: {err}"))?;
+
+        let all_page = exp_log
+            .page(0, 1_000)
+            .await
+            .map_err(|err| format!("page after explicit compact: {err}"))?;
+        let explicit_calls = parse_model_call_events(&all_page.events)?;
+        let [(_, explicit_payload)] = explicit_calls.as_slice() else {
+            return Err(format!(
+                "explicit compaction: expected 1 model.call.completed event after standalone compact, got {}",
+                explicit_calls.len()
+            ));
+        };
+        assert_call_payload(
+            "explicit compaction",
+            explicit_payload,
+            Model::Sol62.as_str(),
+            explicit_cmp_usage,
+        )?;
+
+        drop(exp_log);
+        drop(exp_agent);
+
+        let reopened_facts = exp_env.reopen_facts(&state_id_exp)?;
+        let reopened_log =
+            nanocode_agent::GateLog::open(reopened_facts.log(&state_id_exp), &state_id_exp)
+                .await
+                .map_err(|err| format!("reopen gate log: {err}"))?;
+        let reopened_page = reopened_log
+            .page(0, 1_000)
+            .await
+            .map_err(|err| format!("reopened page: {err}"))?;
+        let reopened_calls = parse_model_call_events(&reopened_page.events)?;
+        let [(_, reopened_payload)] = reopened_calls.as_slice() else {
+            return Err(format!(
+                "cold reopen: expected 1 model.call.completed event after standalone compact reopen, got {}",
+                reopened_calls.len()
+            ));
+        };
+        assert_call_payload(
+            "reopened explicit compaction",
+            reopened_payload,
+            Model::Sol62.as_str(),
+            explicit_cmp_usage,
+        )?;
+
+        Ok((
+            t2_calls[0].1.to_string(),
+            t3_calls[mid_idx].1.to_string(),
+            explicit_calls[0].1.to_string(),
+        ))
+    })?;
+
+    let reqs = wire.http_requests();
+    if reqs.len() != 6 {
+        return Err(format!(
+            "compaction usage: expected 6 auto-compaction HTTP requests, got {}",
+            reqs.len()
+        ));
+    }
+    let exp_reqs = wire_exp.http_requests();
+    if exp_reqs.len() != 2 {
+        return Err(format!(
+            "compaction usage: expected 2 explicit-compaction HTTP requests, got {}",
+            exp_reqs.len()
+        ));
+    }
+    feed_bytes(digest, recorded.0.as_bytes());
+    feed_bytes(digest, recorded.1.as_bytes());
+    feed_bytes(digest, recorded.2.as_bytes());
     stats.codex_checks += 1;
     Ok(())
 }

@@ -123,7 +123,12 @@ impl ModelRun {
             self.session = Some(session);
             return Ok(ModelCompactOutcome::Cancelled(checkpoint));
         };
-        let (item, _usage, server_reasoning_included) = match compacted {
+        let CompactionOutcome {
+            item,
+            status,
+            usage,
+            server_reasoning_included,
+        } = match compacted {
             Ok(compacted) => compacted,
             Err(error) => {
                 session
@@ -156,6 +161,11 @@ impl ModelRun {
                 &self.config,
             ),
             false,
+            super::facts::CompactionFact {
+                model: self.model.as_str(),
+                status: &status,
+                usage: usage.as_ref(),
+            },
         )
         .await?;
         session.conversation.commit_tail();

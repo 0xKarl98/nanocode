@@ -255,12 +255,19 @@ pub(super) async fn sync_facts(facts: &CodexFacts, request: FactRequest) -> Resu
         .map(drop)
 }
 
+pub(super) struct CompactionFact<'a> {
+    pub(super) model: &'a str,
+    pub(super) status: &'a str,
+    pub(super) usage: Option<&'a Usage>,
+}
+
 pub(super) async fn fact_compaction(
     steps: Option<&ExecutionSteps>,
     logical_turn: u64,
     settings: Option<Settings>,
     history: &RequestHistory,
     pre_turn: bool,
+    meta: CompactionFact<'_>,
 ) -> Result<()> {
     let Some(steps) = steps else {
         return Ok(());
@@ -281,9 +288,38 @@ pub(super) async fn fact_compaction(
         )))
         .await?;
     let output = history.full().iter().collect::<Vec<_>>();
+    let mut response = serde_json::Map::new();
+    response.insert(
+        "model".to_owned(),
+        serde_json::Value::String(meta.model.to_owned()),
+    );
+    if !meta.status.is_empty() {
+        response.insert(
+            "status".to_owned(),
+            serde_json::Value::String(meta.status.to_owned()),
+        );
+    }
+    response.insert(
+        "output".to_owned(),
+        serde_json::to_value(output).map_err(|error| {
+            NanocodeError::InvalidExecutionPolicy(format!("a Codex fact does not encode: {error}"))
+        })?,
+    );
+    if !crate::sim::mutated(crate::sim::Mutation::CompactionUsageDropped)
+        && let Some(usage) = meta.usage
+    {
+        response.insert(
+            "usage".to_owned(),
+            serde_json::to_value(usage).map_err(|error| {
+                NanocodeError::InvalidExecutionPolicy(format!(
+                    "a Codex fact does not encode: {error}"
+                ))
+            })?,
+        );
+    }
     let fact = Fact::ModelOut(ModelOut {
         turn,
-        response: raw(&serde_json::json!({ "output": output }))?,
+        response: raw(&serde_json::Value::Object(response))?,
         content: None,
         duration_ns: None,
         attempt: None,

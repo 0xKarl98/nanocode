@@ -61,6 +61,7 @@ pub enum PromptCacheMutation {
     CodexFileEstimatedByLength,
     CodexRetainedFileUncharged,
     CodexNestedPdfHidden,
+    CodexCompactionUsageDropped,
     AgyResumeRebuildsPrefix,
     AgyForkPrefixDiverges,
     AgySubscriptionSessionConstant,
@@ -142,6 +143,7 @@ impl PromptCacheMutation {
         Self::CodexFileEstimatedByLength,
         Self::CodexRetainedFileUncharged,
         Self::CodexNestedPdfHidden,
+        Self::CodexCompactionUsageDropped,
         Self::AgyResumeRebuildsPrefix,
         Self::AgyForkPrefixDiverges,
         Self::AgySubscriptionSessionConstant,
@@ -245,6 +247,7 @@ impl PromptCacheMutation {
             Self::CodexFileEstimatedByLength => "codex_file_estimated_by_length",
             Self::CodexRetainedFileUncharged => "codex_retained_file_uncharged",
             Self::CodexNestedPdfHidden => "codex_nested_pdf_hidden",
+            Self::CodexCompactionUsageDropped => "codex_compaction_usage_dropped",
             Self::AgyResumeRebuildsPrefix => "agy_resume_rebuilds_prefix",
             Self::AgyForkPrefixDiverges => "agy_fork_prefix_diverges",
             Self::AgySubscriptionSessionConstant => "agy_subscription_session_constant",
@@ -523,6 +526,11 @@ impl PromptCacheMutation {
             Self::CodexNestedPdfHidden => {
                 nanocode_backend_codex::sim::mutate(
                     nanocode_backend_codex::sim::Mutation::NestedPdfHidden,
+                );
+            }
+            Self::CodexCompactionUsageDropped => {
+                nanocode_backend_codex::sim::mutate(
+                    nanocode_backend_codex::sim::Mutation::CompactionUsageDropped,
                 );
             }
             Self::AgyResumeRebuildsPrefix => {

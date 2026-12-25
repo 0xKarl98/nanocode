@@ -109,6 +109,13 @@ pub(super) struct CompactionContext<'a> {
     pub(super) has_subagents: bool,
 }
 
+pub(super) struct CompactionOutcome {
+    pub(super) item: ResponseItem,
+    pub(super) status: String,
+    pub(super) usage: Option<Usage>,
+    pub(super) server_reasoning_included: bool,
+}
+
 impl ModelRun {
     pub(super) fn auto_compact_token_limit(&self) -> Option<u64> {
         let window = self.config.context_window_tokens;
@@ -163,7 +170,12 @@ impl ModelRun {
         if !self.force_compaction && active_context_tokens < auto_compact_token_limit {
             return Ok(false);
         }
-        let (item, _usage, server_reasoning_included) = self
+        let CompactionOutcome {
+            item,
+            status,
+            usage,
+            server_reasoning_included,
+        } = self
             .perform_compaction(
                 after_model_call_index,
                 conversation.managed.compaction_request(),
@@ -206,6 +218,11 @@ impl ModelRun {
                 &self.config,
             ),
             matches!(phase, CompactionPhase::PreTurn),
+            super::facts::CompactionFact {
+                model: self.model.as_str(),
+                status: &status,
+                usage: usage.as_ref(),
+            },
         )
         .await?;
         self.force_compaction = false;
@@ -432,7 +449,7 @@ impl ModelRun {
         factory: &ResponsesAttemptFactory,
         effort: CompactionEffort,
         instructions: Option<&str>,
-    ) -> Result<(ResponseItem, Option<Usage>, bool)> {
+    ) -> Result<CompactionOutcome> {
         let step_id = format!("compaction-{after_model_call_index}");
         let model = self.model;
         let service_tier = self.service_tier;
@@ -716,7 +733,12 @@ impl ModelRun {
                 lifecycle.stats.usage.add(usage, model, service_tier);
             }
             lifecycle.stats.last_response_id = Some(response_id);
-            Ok((item, usage, server_reasoning_included))
+            Ok(CompactionOutcome {
+                item,
+                status,
+                usage,
+                server_reasoning_included,
+            })
         }
         .await;
         if let Err(error) = &result {
