@@ -42,6 +42,7 @@ mod split;
 mod stream;
 mod telemetry;
 mod tempo;
+mod turn_spans;
 mod update;
 mod vertex_claude;
 mod view;

@@ -99,6 +99,8 @@ mod tidy_probes;
 mod tidy_stamps;
 mod tidy_switches;
 mod tidy_wiring;
+#[path = "../../nanocode/src/turn_spans.rs"]
+mod turn_spans;
 mod turns;
 mod websocket;
 mod whole;

@@ -473,6 +473,8 @@ default_table='
 1 canary_antigravity_composite_recover_short_circuits_unsent canary:8 --scenario antigravity_durable --mutation antigravity_composite_recover_short_circuits_unsent
 1 canary_antigravity_composite_miss_returns_unsent canary:8 --scenario antigravity_durable --mutation antigravity_composite_miss_returns_unsent
 1 canary_antigravity_composite_refusal_returns_unknown canary:8 --scenario antigravity_durable --mutation antigravity_composite_refusal_returns_unknown
+1 canary_antigravity_model_call_span_missing canary:8 --scenario antigravity_durable --mutation antigravity_model_call_span_missing
+1 canary_antigravity_first_event_latency_missing canary:8 --scenario antigravity_durable --mutation antigravity_first_event_latency_missing
 4 antigravity_durable_gatelog pass --scenario antigravity_durable --policy gatelog
 2 antigravity_durable_gatelog_twice pass --scenario antigravity_durable --policy gatelog --twice
 4 inbox_stress pass --scenario inbox_stress

@@ -19,6 +19,7 @@ use nanocode_backend_antigravity_tools::{
 use nanocode_durability::{BeginStep, EncodedPayload, OwnerWrite, StepRecovery, agent_error};
 use nanocode_http::layer::origin::Origin;
 use nanocode_tool_host::ToolContext;
+use nanocode_trace::{Instrument as _, Span, field::Empty, info_span};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -363,6 +364,42 @@ pub(crate) fn effort(profile: &Profile) -> String {
     }
 }
 
+fn model_call_span(
+    session_id: &str,
+    call_index: u64,
+    model: &str,
+    reasoning_mode: &str,
+    effort: &str,
+    input_item_count: usize,
+) -> Span {
+    info_span!(
+        target: "nanocode",
+        "model.call",
+        otel.kind = "internal",
+        otel.status_code = Empty,
+        session.id = session_id,
+        model,
+        reasoning.mode = reasoning_mode,
+        reasoning.effort = effort,
+        model.call_index = call_index,
+        model.input.item_count = input_item_count,
+        model.attempts = Empty,
+        model.response.status = Empty,
+        model.output.item_count = Empty,
+        model.tool_call_count = Empty,
+        status = Empty,
+        duration_ns = Empty,
+        input_tokens = Empty,
+        cached_input_tokens = Empty,
+        cache_write_input_tokens = Empty,
+        output_tokens = Empty,
+        reasoning_output_tokens = Empty,
+        total_tokens = Empty,
+        time_to_first_event_ns = Empty,
+        time_to_first_output_ns = Empty,
+    )
+}
+
 impl crate::driver::Usage {
     fn add(&mut self, usage: nanocode_backend_antigravity_client::Usage, priority: bool) {
         let output = usage.candidates_token_count + usage.thoughts_token_count;
@@ -587,6 +624,8 @@ impl Inner {
         };
         let body = request.body();
         let facts = request.facts();
+        let effort_label = effort(&profile);
+        let input_item_count = contents.len() + usize::from(extra.is_some());
         emit(
             events,
             AgentEventKind::ModelCallStarted,
@@ -595,9 +634,21 @@ impl Inner {
                 "model_call_index": call,
                 "model": profile.model,
                 "reasoning_mode": "standard",
-                "effort": effort(&profile),
+                "effort": effort_label,
             }),
         );
+        let span = if crate::sim::mutated(crate::sim::Mutation::ModelCallSpanMissing) {
+            Span::none()
+        } else {
+            model_call_span(
+                &config.session,
+                call,
+                &profile.model,
+                "standard",
+                &effort_label,
+                input_item_count,
+            )
+        };
         let started = nanocode_platform::now();
         let mut stream = ModelStream {
             call,
@@ -614,6 +665,10 @@ impl Inner {
         let mut on_event = |event: StreamEvent<'_>| stream.observe(event);
         let reply = nanocode_sync::select! {
             () = steered(preempt) => {
+                let duration_ns = elapsed_ns(started);
+                span.record("status", "cancelled");
+                span.record("otel.status_code", "ERROR");
+                span.record("duration_ns", duration_ns);
                 emit(
                     events,
                     AgentEventKind::ModelCallFailed,
@@ -621,23 +676,34 @@ impl Inner {
                         "call_index": call,
                         "model_call_index": call,
                         "model": profile.model,
-                        "duration_ns": elapsed_ns(started),
+                        "duration_ns": duration_ns,
                         "error": "a steer preempted this model call",
                     }),
                 );
                 return Ok(RequestOutcome::Preempted);
             }
-            reply = config.client.stream_contents_with_tier(
-                &profile.model,
-                body,
-                &facts,
-                &mut on_event,
-            ) => reply,
+            reply = config
+                .client
+                .stream_contents_with_tier(&profile.model, body, &facts, &mut on_event)
+                .instrument(span.clone()) => reply,
         };
         drop(on_event);
         let (reply, attempt, served_priority) = match reply {
             Ok(reply) => reply,
             Err(error) => {
+                let duration_ns = elapsed_ns(started);
+                let failure = model_error(&error);
+                let status = if matches!(
+                    failure,
+                    NanocodeError::TurnCancelled | NanocodeError::TurnStopped
+                ) {
+                    "cancelled"
+                } else {
+                    "failed"
+                };
+                span.record("status", status);
+                span.record("otel.status_code", "ERROR");
+                span.record("duration_ns", duration_ns);
                 emit(
                     events,
                     AgentEventKind::ModelCallFailed,
@@ -645,11 +711,11 @@ impl Inner {
                         "call_index": call,
                         "model_call_index": call,
                         "model": profile.model,
-                        "duration_ns": elapsed_ns(started),
+                        "duration_ns": duration_ns,
                         "error": error.to_string(),
                     }),
                 );
-                return Err(model_error(&error));
+                return Err(failure);
             }
         };
         let priority = nanocode_agent_core::ServiceTier::from_fast_mode(request.fast_mode)
@@ -657,28 +723,54 @@ impl Inner {
             != nanocode_agent_core::ServiceTier::Standard;
         let usage = reply.usage;
         let output_tokens = usage.candidates_token_count + usage.thoughts_token_count;
+        let total_tokens = usage
+            .total_token_count
+            .max(usage.prompt_token_count + output_tokens);
         let duration_ns = elapsed_ns(started);
         let first_event_ns = stream.first_event.unwrap_or(duration_ns);
+        let finish_status = reply
+            .finish_reason
+            .as_deref()
+            .unwrap_or("unknown")
+            .to_ascii_lowercase();
+        let tool_calls = reply
+            .parts
+            .iter()
+            .filter(|part| part.function_call.is_some())
+            .count();
         let reported_attempt = if crate::sim::mutated(crate::sim::Mutation::RetryAttemptLost) {
             1
         } else {
             attempt
         };
+        span.record("model.attempts", reported_attempt);
+        span.record("model.response.status", finish_status.as_str());
+        span.record("model.output.item_count", reply.parts.len());
+        span.record("model.tool_call_count", tool_calls);
+        span.record("input_tokens", usage.prompt_token_count);
+        span.record("cached_input_tokens", usage.cached_content_token_count);
+        span.record("cache_write_input_tokens", 0_u64);
+        span.record("output_tokens", output_tokens);
+        span.record("reasoning_output_tokens", usage.thoughts_token_count);
+        span.record("total_tokens", total_tokens);
+        span.record("time_to_first_event_ns", first_event_ns);
+        if let Some(first_output_ns) = stream.first_output {
+            span.record("time_to_first_output_ns", first_output_ns);
+        }
+        span.record("status", "completed");
+        span.record("otel.status_code", "OK");
+        span.record("duration_ns", duration_ns);
         let mut completed = json!({
             "call_index": call,
             "model_call_index": call,
             "model": profile.model,
             "attempt": reported_attempt,
             "connection_generation": 0,
-            "status": reply
-                .finish_reason
-                .as_deref()
-                .unwrap_or("unknown")
-                .to_ascii_lowercase(),
+            "status": finish_status,
             "duration_ns": duration_ns,
             "time_to_first_event_ns": first_event_ns,
             "time_to_first_output_ns": stream.first_output,
-            "tool_calls": reply.parts.iter().filter(|part| part.function_call.is_some()).count(),
+            "tool_calls": tool_calls,
             "usage": {
                 "input_tokens": usage.prompt_token_count,
                 "input_tokens_details": {
@@ -687,7 +779,7 @@ impl Inner {
                 },
                 "output_tokens": output_tokens,
                 "output_tokens_details": {"reasoning_tokens": usage.thoughts_token_count},
-                "total_tokens": usage.total_token_count.max(usage.prompt_token_count + output_tokens),
+                "total_tokens": total_tokens,
             },
         });
         if let Some(object) = completed.as_object_mut() {

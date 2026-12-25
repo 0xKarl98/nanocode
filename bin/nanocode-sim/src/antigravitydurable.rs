@@ -17,6 +17,7 @@ mod retry;
 mod steers;
 mod streak;
 mod subscription;
+mod telemetry;
 mod unsent_cell;
 mod user_rules;
 mod workspace;
@@ -152,10 +153,12 @@ pub enum AntigravityMutation {
     CompositeRecoverShortCircuitsUnsent,
     CompositeMissReturnsUnsent,
     CompositeRefusalReturnsUnknown,
+    ModelCallSpanMissing,
+    FirstEventLatencyMissing,
 }
 
 impl AntigravityMutation {
-    const ALL: [Self; 78] = [
+    const ALL: [Self; 80] = [
         Self::None,
         Self::MovedForgetsResults,
         Self::ReplayReruns,
@@ -234,6 +237,8 @@ impl AntigravityMutation {
         Self::CompositeRecoverShortCircuitsUnsent,
         Self::CompositeMissReturnsUnsent,
         Self::CompositeRefusalReturnsUnknown,
+        Self::ModelCallSpanMissing,
+        Self::FirstEventLatencyMissing,
     ];
 
     pub fn parse(name: &str) -> Option<Self> {
@@ -324,6 +329,8 @@ impl AntigravityMutation {
             }
             Self::CompositeMissReturnsUnsent => "antigravity_composite_miss_returns_unsent",
             Self::CompositeRefusalReturnsUnknown => "antigravity_composite_refusal_returns_unknown",
+            Self::ModelCallSpanMissing => "antigravity_model_call_span_missing",
+            Self::FirstEventLatencyMissing => "antigravity_first_event_latency_missing",
         }
     }
 
@@ -384,7 +391,9 @@ impl AntigravityMutation {
             Self::NestedToolResultBase64Kept => Production::NestedToolResultBase64Kept,
             Self::UnsentCellMoved => Production::UnsentCellMoved,
             Self::UnsentCellAnyOutcome => Production::UnsentCellAnyOutcome,
-            Self::CompositeRecoverShortCircuitsUnsent
+            Self::ModelCallSpanMissing => Production::ModelCallSpanMissing,
+            Self::FirstEventLatencyMissing
+            | Self::CompositeRecoverShortCircuitsUnsent
             | Self::CompositeMissReturnsUnsent
             | Self::CompositeRefusalReturnsUnknown
             | Self::RoutedSessionIdDropped
@@ -543,7 +552,9 @@ impl AntigravityMutation {
             | Self::LocalSettlementUnlogged
             | Self::CompositeRecoverShortCircuitsUnsent
             | Self::CompositeMissReturnsUnsent
-            | Self::CompositeRefusalReturnsUnknown => Types::None,
+            | Self::CompositeRefusalReturnsUnknown
+            | Self::ModelCallSpanMissing
+            | Self::FirstEventLatencyMissing => Types::None,
         }
     }
 
@@ -1565,6 +1576,9 @@ fn simulate(seed: u64, mutation: AntigravityMutation) -> Outcome {
     });
     nanocode::router_sim::mutate(mutation.router());
     nanocode_code_mode::sim::mutate(mutation.code_mode());
+    crate::turn_spans::set_omit_first_event(
+        mutation == AntigravityMutation::FirstEventLatencyMissing,
+    );
     let mut rng = Rng::derive(seed, "antigravity_durable cases");
     let mut stats = AntigravityStats {
         seeds: 1,
@@ -1675,6 +1689,12 @@ fn simulate(seed: u64, mutation: AntigravityMutation) -> Outcome {
     stats.model_calls += calls;
     digest = fnv(digest, &calls.to_le_bytes());
     wrong.extend(errors);
+    let (calls, errors) = telemetry::simulate(seed);
+    stats.cases += 3;
+    stats.epochs += 2;
+    stats.model_calls += calls;
+    digest = fnv(digest, &calls.to_le_bytes());
+    wrong.extend(errors);
     let (calls, errors) = prefix::simulate(seed);
     stats.cases += 1;
     stats.epochs += 1;
@@ -1742,6 +1762,7 @@ fn simulate(seed: u64, mutation: AntigravityMutation) -> Outcome {
     nanocode_gates::sim::mutate(nanocode_gates::sim::Mutation::None);
     nanocode::router_sim::mutate(nanocode::router_sim::Mutation::None);
     nanocode_code_mode::sim::mutate(nanocode_code_mode::sim::Mutation::None);
+    crate::turn_spans::set_omit_first_event(false);
     Outcome {
         digest,
         stats,
