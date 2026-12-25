@@ -208,10 +208,9 @@ pub fn parse_inbound(line: &str) -> InboundMessage {
 
 fn parse_request_id(value: &Value) -> Result<RequestId, RpcError> {
     match value {
-        Value::Number(number) => number
-            .as_i64()
-            .map(RequestId::Number)
-            .ok_or_else(|| RpcError::invalid_request("request id must be a 64-bit integer or string")),
+        Value::Number(number) => number.as_i64().map(RequestId::Number).ok_or_else(|| {
+            RpcError::invalid_request("request id must be a 64-bit integer or string")
+        }),
         Value::String(text) => Ok(RequestId::String(text.clone())),
         _ => Err(RpcError::invalid_request(
             "request id must be an integer or string",
@@ -228,6 +227,19 @@ pub struct ClientCapabilities {
     pub terminal: Option<bool>,
     #[serde(default)]
     pub session: Option<Value>,
+    #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Value>,
+}
+
+impl ClientCapabilities {
+    #[must_use]
+    pub fn supports_terminal_output(&self) -> bool {
+        self.meta
+            .as_ref()
+            .and_then(|meta| meta.get("terminal_output"))
+            .and_then(Value::as_bool)
+            == Some(true)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -359,10 +371,13 @@ pub fn parse_mcp_servers(raw: &[Value]) -> Result<Vec<McpServerConfig>, RpcError
     let mut parsed = Vec::with_capacity(raw.len());
     let mut names = BTreeSet::new();
     for entry in raw {
-        let server: RawMcpServer = serde_json::from_value(entry.clone())
-            .map_err(|error| RpcError::invalid_params(format!("invalid mcpServers entry: {error}")))?;
+        let server: RawMcpServer = serde_json::from_value(entry.clone()).map_err(|error| {
+            RpcError::invalid_params(format!("invalid mcpServers entry: {error}"))
+        })?;
         if server.name.trim().is_empty() {
-            return Err(RpcError::invalid_params("mcpServers entry name must not be empty"));
+            return Err(RpcError::invalid_params(
+                "mcpServers entry name must not be empty",
+            ));
         }
         if !names.insert(server.name.clone()) {
             return Err(RpcError::invalid_params(format!(
@@ -394,7 +409,10 @@ pub fn parse_mcp_servers(raw: &[Value]) -> Result<Vec<McpServerConfig>, RpcError
             }
             "http" => {
                 let url = server.url.ok_or_else(|| {
-                    RpcError::invalid_params(format!("http MCP server {} requires url", server.name))
+                    RpcError::invalid_params(format!(
+                        "http MCP server {} requires url",
+                        server.name
+                    ))
                 })?;
                 if url.trim().is_empty() {
                     return Err(RpcError::invalid_params(format!(
@@ -447,16 +465,19 @@ struct RawInitialConfigOption {
     value: Value,
 }
 
-pub fn parse_initial_config_options(raw: Option<&[Value]>) -> Result<Vec<InitialConfigOption>, RpcError> {
+pub fn parse_initial_config_options(
+    raw: Option<&[Value]>,
+) -> Result<Vec<InitialConfigOption>, RpcError> {
     let Some(entries) = raw else {
         return Ok(Vec::new());
     };
     let mut parsed = Vec::with_capacity(entries.len());
     let mut seen = BTreeSet::new();
     for entry in entries {
-        let item: RawInitialConfigOption = serde_json::from_value(entry.clone()).map_err(|error| {
-            RpcError::invalid_params(format!("invalid configOptions entry: {error}"))
-        })?;
+        let item: RawInitialConfigOption =
+            serde_json::from_value(entry.clone()).map_err(|error| {
+                RpcError::invalid_params(format!("invalid configOptions entry: {error}"))
+            })?;
         if item.config_id.trim().is_empty() {
             return Err(RpcError::invalid_params("configId must not be empty"));
         }
@@ -475,12 +496,17 @@ pub fn parse_initial_config_options(raw: Option<&[Value]>) -> Result<Vec<Initial
     Ok(parsed)
 }
 
-pub fn parse_config_value(kind: Option<&str>, value: &Value) -> Result<ConfigOptionValue, RpcError> {
+pub fn parse_config_value(
+    kind: Option<&str>,
+    value: &Value,
+) -> Result<ConfigOptionValue, RpcError> {
     match kind {
         Some("boolean") => value
             .as_bool()
             .map(ConfigOptionValue::Boolean)
-            .ok_or_else(|| RpcError::invalid_params("boolean config option requires boolean value")),
+            .ok_or_else(|| {
+                RpcError::invalid_params("boolean config option requires boolean value")
+            }),
         _ => value
             .as_str()
             .map(|text| ConfigOptionValue::Select(text.to_owned()))
@@ -723,13 +749,34 @@ pub enum ToolCallStatus {
     Failed,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum ToolCallContent {
-    Content { content: ContentBlock },
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolCallLocation {
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ToolCallContent {
+    Content {
+        content: ContentBlock,
+    },
+    Diff {
+        path: String,
+        #[serde(rename = "oldText")]
+        old_text: Option<String>,
+        #[serde(rename = "newText")]
+        new_text: String,
+    },
+    Terminal {
+        #[serde(rename = "terminalId")]
+        terminal_id: String,
+    },
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolCallUpdate {
     pub tool_call_id: String,
@@ -744,9 +791,13 @@ pub struct ToolCallUpdate {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<Vec<ToolCallContent>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub locations: Option<Vec<ToolCallLocation>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_input: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_output: Option<Value>,
+    #[serde(rename = "_meta", skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Value>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -785,8 +836,14 @@ pub enum SessionUpdate {
         name: Option<String>,
         kind: ToolKind,
         status: ToolCallStatus,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        content: Option<Vec<ToolCallContent>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        locations: Option<Vec<ToolCallLocation>>,
         #[serde(rename = "rawInput", skip_serializing_if = "Option::is_none")]
         raw_input: Option<Value>,
+        #[serde(rename = "_meta", skip_serializing_if = "Option::is_none")]
+        meta: Option<Value>,
     },
     ToolCallUpdate {
         #[serde(flatten)]

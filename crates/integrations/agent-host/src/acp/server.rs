@@ -14,7 +14,7 @@ use nanocode_tool_host::embedded::HostFuture;
 use serde_json::{Value, json};
 
 use crate::acp::{
-    mapping::{TurnStreamMapper, prompt_from_blocks, replay_transcript, usage_meta, usage_update},
+    mapping::{TurnStreamMapper, prompt_from_blocks, usage_meta, usage_update},
     protocol::{
         AgentCapabilities, AgentInfo, CancelRequestParams, ClientCapabilities, ConfigOption,
         ConfigOptionValue, EmptyCapability, InboundMessage, InitialConfigOption, InitializeParams,
@@ -143,7 +143,7 @@ pub trait AcpBackend: Send + Sync + 'static {
 enum ConnectionPhase {
     Uninitialized,
     Initialized {
-        _client_capabilities: ClientCapabilities,
+        client_capabilities: ClientCapabilities,
     },
 }
 
@@ -153,7 +153,6 @@ struct ActivePrompt {
     cancelled: bool,
     turn: Turn,
     events_open: bool,
-    mapper: TurnStreamMapper,
 }
 
 enum SessionPhase {
@@ -164,6 +163,7 @@ enum SessionPhase {
 struct ManagedSession<S> {
     active: ActiveSession<S>,
     phase: SessionPhase,
+    mapper: TurnStreamMapper,
     cumulative_nano_usd: Option<u64>,
 }
 
@@ -360,15 +360,16 @@ impl<B: AcpBackend> AcpServer<B> {
     }
 
     fn handle_initialize(&mut self, params: Value) -> Result<Value, RpcError> {
-        let params: InitializeParams = serde_json::from_value(params)
-            .map_err(|error| RpcError::invalid_params(format!("invalid initialize params: {error}")))?;
+        let params: InitializeParams = serde_json::from_value(params).map_err(|error| {
+            RpcError::invalid_params(format!("invalid initialize params: {error}"))
+        })?;
         if params.protocol_version == 0 {
             return Err(RpcError::invalid_params(
                 "protocolVersion must be a positive integer",
             ));
         }
         self.phase = ConnectionPhase::Initialized {
-            _client_capabilities: params.client_capabilities,
+            client_capabilities: params.client_capabilities,
         };
         let result = InitializeResult {
             protocol_version: SUPPORTED_PROTOCOL_VERSION,
@@ -380,8 +381,9 @@ impl<B: AcpBackend> AcpServer<B> {
     }
 
     async fn handle_new_session(&mut self, params: Value) -> Result<Value, RpcError> {
-        let params: NewSessionParams = serde_json::from_value(params)
-            .map_err(|error| RpcError::invalid_params(format!("invalid session/new params: {error}")))?;
+        let params: NewSessionParams = serde_json::from_value(params).map_err(|error| {
+            RpcError::invalid_params(format!("invalid session/new params: {error}"))
+        })?;
         let cwd = validate_absolute_path(&params.cwd, "cwd")?;
         let mcp_servers = parse_mcp_servers(&params.mcp_servers)?;
         self.validate_mcp_support(&mcp_servers)?;
@@ -389,7 +391,7 @@ impl<B: AcpBackend> AcpServer<B> {
         let session = self
             .backend
             .new_session(NewSessionRequest {
-                cwd,
+                cwd: cwd.clone(),
                 mcp_servers,
                 config_options,
             })
@@ -398,11 +400,13 @@ impl<B: AcpBackend> AcpServer<B> {
             session_id: session.session_id.clone(),
             config_options: session.config_options.clone(),
         };
+        let terminal_output = self.terminal_output();
         self.sessions.insert(
             session.session_id.clone(),
             ManagedSession {
                 active: session,
                 phase: SessionPhase::Idle,
+                mapper: TurnStreamMapper::with_context(&cwd, terminal_output),
                 cumulative_nano_usd: None,
             },
         );
@@ -417,8 +421,9 @@ impl<B: AcpBackend> AcpServer<B> {
         if !self.backend.capabilities().load_session {
             return Err(RpcError::method_not_found("session/load"));
         }
-        let params: LoadSessionParams = serde_json::from_value(params)
-            .map_err(|error| RpcError::invalid_params(format!("invalid session/load params: {error}")))?;
+        let params: LoadSessionParams = serde_json::from_value(params).map_err(|error| {
+            RpcError::invalid_params(format!("invalid session/load params: {error}"))
+        })?;
         if params.session_id.trim().is_empty() {
             return Err(RpcError::invalid_params("sessionId must not be empty"));
         }
@@ -435,7 +440,7 @@ impl<B: AcpBackend> AcpServer<B> {
         }
         let request = LoadSessionRequest {
             session_id: params.session_id,
-            cwd,
+            cwd: cwd.clone(),
             mcp_servers,
             config_options,
         };
@@ -451,15 +456,19 @@ impl<B: AcpBackend> AcpServer<B> {
         let result = LoadSessionResult {
             config_options: loaded.session.config_options.clone(),
         };
+        let terminal_output = self.terminal_output();
+        let mut mapper = TurnStreamMapper::for_replay(&cwd, terminal_output);
+        let updates = mapper.replay_items(&loaded.history);
         self.sessions.insert(
             session_id.clone(),
             ManagedSession {
                 active: loaded.session,
                 phase: SessionPhase::Idle,
+                mapper,
                 cumulative_nano_usd: None,
             },
         );
-        for update in replay_transcript(&loaded.history) {
+        for update in updates {
             if !self.send_update(outbound, &session_id, update).await {
                 break;
             }
@@ -471,8 +480,9 @@ impl<B: AcpBackend> AcpServer<B> {
         if !backend.capabilities().list_sessions {
             return Err(RpcError::method_not_found("session/list"));
         }
-        let params: ListSessionsParams = serde_json::from_value(params)
-            .map_err(|error| RpcError::invalid_params(format!("invalid session/list params: {error}")))?;
+        let params: ListSessionsParams = serde_json::from_value(params).map_err(|error| {
+            RpcError::invalid_params(format!("invalid session/list params: {error}"))
+        })?;
         let cwd = match params.cwd.as_deref() {
             Some(path) => Some(validate_absolute_path(path, "cwd")?),
             None => None,
@@ -492,8 +502,9 @@ impl<B: AcpBackend> AcpServer<B> {
         params: Value,
         outbound: &mpsc::Sender<String>,
     ) -> Result<Value, RpcError> {
-        let params: SessionCloseParams = serde_json::from_value(params)
-            .map_err(|error| RpcError::invalid_params(format!("invalid session/close params: {error}")))?;
+        let params: SessionCloseParams = serde_json::from_value(params).map_err(|error| {
+            RpcError::invalid_params(format!("invalid session/close params: {error}"))
+        })?;
         let Some(mut session) = self.sessions.remove(&params.session_id) else {
             return Ok(json!({}));
         };
@@ -505,13 +516,18 @@ impl<B: AcpBackend> AcpServer<B> {
             while prompt.events_open {
                 match poll_next_event(&mut prompt.turn).await {
                     Some(event) => {
-                        for update in prompt.mapper.map_event(&event) {
+                        for update in session.mapper.map_event(&event) {
                             if !self.send_update(outbound, &params.session_id, update).await {
                                 break;
                             }
                         }
                     }
                     None => prompt.events_open = false,
+                }
+            }
+            for update in session.mapper.finish_turn(true) {
+                if !self.send_update(outbound, &params.session_id, update).await {
+                    break;
                 }
             }
             let _ = prompt.turn.await;
@@ -600,8 +616,11 @@ impl<B: AcpBackend> AcpServer<B> {
             cancelled: false,
             turn,
             events_open: true,
-            mapper: TurnStreamMapper::new(),
         }));
+        let terminal_output = self.terminal_output();
+        if let Some(session) = self.sessions.get_mut(&params.session_id) {
+            session.mapper.begin_turn(terminal_output);
+        }
         Ok(())
     }
 
@@ -609,10 +628,9 @@ impl<B: AcpBackend> AcpServer<B> {
         match step {
             TurnStep::Event { session_id, event } => {
                 let updates = match self.sessions.get_mut(&session_id) {
-                    Some(ManagedSession {
-                        phase: SessionPhase::Prompting(prompt),
-                        ..
-                    }) => prompt.mapper.map_event(&event),
+                    Some(session) if matches!(session.phase, SessionPhase::Prompting(_)) => {
+                        session.mapper.map_event(&event)
+                    }
                     _ => Vec::new(),
                 };
                 for update in updates {
@@ -622,7 +640,7 @@ impl<B: AcpBackend> AcpServer<B> {
                 }
             }
             TurnStep::Finished { session_id, result } => {
-                let (prompt, context_window_tokens) = {
+                let (prompt, context_window_tokens, finish_updates) = {
                     let Some(session) = self.sessions.get_mut(&session_id) else {
                         return;
                     };
@@ -631,19 +649,30 @@ impl<B: AcpBackend> AcpServer<B> {
                     else {
                         return;
                     };
-                    (prompt, session.active.context_window_tokens)
+                    let cancelled =
+                        prompt.cancelled || matches!(result, Err(NanocodeError::TurnCancelled));
+                    let finish_updates = session.mapper.finish_turn(cancelled);
+                    (prompt, session.active.context_window_tokens, finish_updates)
                 };
                 let cancelled = prompt.cancelled;
+                for update in finish_updates {
+                    if !self.send_update(outbound, &session_id, update).await {
+                        break;
+                    }
+                }
                 match result {
                     Ok(turn_result) => {
-                        if let Some(fallback) =
-                            prompt.mapper.fallback_final_message(turn_result.final_message())
-                        {
+                        let fallback = self.sessions.get(&session_id).and_then(|session| {
+                            session
+                                .mapper
+                                .fallback_final_message(turn_result.final_message())
+                        });
+                        if let Some(fallback) = fallback {
                             self.send_update(outbound, &session_id, fallback).await;
                         }
                         let meta = turn_result.usage().map(usage_meta);
                         if let Some(usage) = turn_result.usage() {
-                            let cumulative_nano_usd =
+                            let (cumulative_nano_usd, last_context_tokens) =
                                 if let Some(session) = self.sessions.get_mut(&session_id) {
                                     if let Some(cost) = usage.estimated_cost() {
                                         let total = session
@@ -652,13 +681,14 @@ impl<B: AcpBackend> AcpServer<B> {
                                             .saturating_add(cost.amount().nano_usd());
                                         session.cumulative_nano_usd = Some(total);
                                     }
-                                    session.cumulative_nano_usd
+                                    (
+                                        session.cumulative_nano_usd,
+                                        session.mapper.last_context_tokens(),
+                                    )
                                 } else {
-                                    None
+                                    (None, None)
                                 };
-                            let used = prompt
-                                .mapper
-                                .last_context_tokens()
+                            let used = last_context_tokens
                                 .unwrap_or_else(|| usage.input_tokens())
                                 .min(context_window_tokens);
                             if let Some(update) =
@@ -824,6 +854,14 @@ impl<B: AcpBackend> AcpServer<B> {
         !self.outbound_closed
     }
 
+    fn terminal_output(&self) -> bool {
+        matches!(
+            &self.phase,
+            ConnectionPhase::Initialized { client_capabilities }
+                if client_capabilities.supports_terminal_output()
+        )
+    }
+
     fn validate_mcp_support(&self, servers: &[McpServerConfig]) -> Result<(), RpcError> {
         let caps = self.backend.capabilities().mcp;
         for server in servers {
@@ -850,7 +888,9 @@ impl<B: AcpBackend> AcpServer<B> {
 fn validate_absolute_path(raw: &str, field: &str) -> Result<PathBuf, RpcError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(RpcError::invalid_params(format!("{field} must not be empty")));
+        return Err(RpcError::invalid_params(format!(
+            "{field} must not be empty"
+        )));
     }
     let path = PathBuf::from(trimmed);
     if !path.is_absolute() {

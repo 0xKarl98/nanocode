@@ -19,7 +19,9 @@ use crate::{
     app,
     cli::{CodexOrchestrationArg, HarnessArg, SessionArgs},
     defaults, family, hedge_policy,
-    host::{self, Gateway, Host, HostConfig, ModelClients, Result, Route, RunnerConfigs, Subagents},
+    host::{
+        self, Gateway, Host, HostConfig, ModelClients, Result, Route, RunnerConfigs, Subagents,
+    },
     models, runner_failure, sessions, working_state_policy,
 };
 
@@ -389,7 +391,7 @@ impl CliAcpBackend {
                     let value = offered.label(&candidate);
                     if seen.insert(value.clone()) {
                         choices.push(SelectOption {
-                            name: candidate.display_name().to_owned(),
+                            name: model_picker_label(&candidate),
                             description: about,
                             value,
                         });
@@ -401,7 +403,7 @@ impl CliAcpBackend {
             choices.insert(
                 0,
                 SelectOption {
-                    name: current.display_name().to_owned(),
+                    name: model_picker_label(current),
                     description: None,
                     value: current_value.clone(),
                 },
@@ -593,8 +595,7 @@ impl AcpBackend for CliAcpBackend {
         &'a self,
         cwd: &'a Path,
         session_id: Option<&'a str>,
-    ) -> HostFuture<'a, std::result::Result<Vec<ConfigOption>, RpcError>>
-    {
+    ) -> HostFuture<'a, std::result::Result<Vec<ConfigOption>, RpcError>> {
         Box::pin(async move {
             let _ = resolve_directory(cwd).await?;
             let Some(session_id) = session_id else {
@@ -621,9 +622,10 @@ impl AcpBackend for CliAcpBackend {
             let record = &stored.summary.record;
             let route = Route::of(record.provider.as_deref())
                 .map_err(|error| RpcError::internal(error.to_string()))?;
-            let thinking = record
-                .initial
-                .map_or_else(|| record.model.default_thinking(), |initial| initial.thinking);
+            let thinking = record.initial.map_or_else(
+                || record.model.default_thinking(),
+                |initial| initial.thinking,
+            );
             let tier = record
                 .initial
                 .map_or(ServiceTier::Standard, |initial| initial.service_tier);
@@ -634,10 +636,7 @@ impl AcpBackend for CliAcpBackend {
     fn new_session<'a>(
         &'a self,
         request: NewSessionRequest,
-    ) -> HostFuture<
-        'a,
-        std::result::Result<ActiveSession<Self::SessionState>, RpcError>,
-    > {
+    ) -> HostFuture<'a, std::result::Result<ActiveSession<Self::SessionState>, RpcError>> {
         Box::pin(async move {
             let mut route = self.default_route;
             let mut model = self.default_model.clone();
@@ -735,10 +734,7 @@ impl AcpBackend for CliAcpBackend {
     fn load_session<'a>(
         &'a self,
         request: LoadSessionRequest,
-    ) -> HostFuture<
-        'a,
-        std::result::Result<LoadedSession<Self::SessionState>, RpcError>,
-    > {
+    ) -> HostFuture<'a, std::result::Result<LoadedSession<Self::SessionState>, RpcError>> {
         Box::pin(async move {
             if self.args.ephemeral {
                 return Err(RpcError::method_not_found("session/load"));
@@ -870,8 +866,7 @@ impl AcpBackend for CliAcpBackend {
         &'a self,
         cwd: Option<&'a Path>,
         cursor: Option<&'a str>,
-    ) -> HostFuture<'a, std::result::Result<SessionListPage, RpcError>>
-    {
+    ) -> HostFuture<'a, std::result::Result<SessionListPage, RpcError>> {
         Box::pin(async move {
             if self.args.ephemeral {
                 return Err(RpcError::method_not_found("session/list"));
@@ -897,7 +892,11 @@ impl AcpBackend for CliAcpBackend {
                 .map_err(|error| RpcError::internal(error.to_string()))?;
             let total = all.len();
             let end = page_end.min(total);
-            let slice = if offset < total { &all[offset..end] } else { &[] };
+            let slice = if offset < total {
+                &all[offset..end]
+            } else {
+                &[]
+            };
             let next_cursor = (total > page_end).then(|| encode_cursor(page_end));
             let listed = slice
                 .iter()
@@ -935,8 +934,7 @@ impl AcpBackend for CliAcpBackend {
         session: &'a mut ActiveSession<Self::SessionState>,
         config_id: &'a str,
         value: &'a ConfigOptionValue,
-    ) -> HostFuture<'a, std::result::Result<Vec<ConfigOption>, RpcError>>
-    {
+    ) -> HostFuture<'a, std::result::Result<Vec<ConfigOption>, RpcError>> {
         Box::pin(async move {
             let ConfigOptionValue::Select(selected) = value else {
                 return Err(RpcError::invalid_params(format!(
@@ -1024,7 +1022,8 @@ impl AcpBackend for CliAcpBackend {
                     session.state.model = model;
                     session.state.thinking = thinking;
                     session.state.tier = tier;
-                    session.context_window_tokens = self.context_window_tokens(&session.state.model);
+                    session.context_window_tokens =
+                        self.context_window_tokens(&session.state.model);
                 }
                 other => {
                     return Err(RpcError::invalid_params(format!(
@@ -1055,9 +1054,7 @@ impl AcpBackend for CliAcpBackend {
         })
     }
 
-    fn shutdown<'a>(
-        &'a self,
-    ) -> HostFuture<'a, std::result::Result<(), RpcError>> {
+    fn shutdown<'a>(&'a self) -> HostFuture<'a, std::result::Result<(), RpcError>> {
         Box::pin(async move { Ok(()) })
     }
 }
@@ -1199,6 +1196,15 @@ fn apply_session_mcp(
     Ok(clients)
 }
 
+fn model_picker_label(model: &ModelSelection) -> String {
+    let label = model.display_name();
+    if label == "The selected model" && !model.model.is_empty() {
+        model.model.clone()
+    } else {
+        label.to_owned()
+    }
+}
+
 fn shutdown_host(host: Host) -> Box<dyn FnOnce() -> HostFuture<'static, ()> + Send> {
     Box::new(move || {
         Box::pin(async move {
@@ -1283,7 +1289,11 @@ fn thinking_config_option(model: &ModelSelection, current: Thinking) -> ConfigOp
 fn tier_config_option(model: &ModelSelection, current: ServiceTier) -> ConfigOption {
     let caps = model.capabilities(ModelTransport::Native);
     let mut options = Vec::new();
-    for tier in [ServiceTier::Standard, ServiceTier::Fast, ServiceTier::Ultrafast] {
+    for tier in [
+        ServiceTier::Standard,
+        ServiceTier::Fast,
+        ServiceTier::Ultrafast,
+    ] {
         if caps.supports_service_tier(tier) {
             options.push(SelectOption {
                 value: tier.as_str().to_owned(),

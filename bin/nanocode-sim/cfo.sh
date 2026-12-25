@@ -271,6 +271,10 @@ default_table='
 1 canary_acp_drops_unknown_session_code canary:8 --scenario acp --mutation drops_unknown_session_code
 1 canary_acp_shares_gate_facts_across_hosts canary:8 --scenario acp --mutation shares_gate_facts_across_hosts
 1 canary_acp_advertises_fixed_model_mutable canary:8 --scenario acp --mutation advertises_fixed_model_mutable
+1 canary_acp_exposes_nested_code_cell canary:8 --scenario acp --mutation exposes_nested_code_cell
+1 canary_acp_drops_command_terminal_meta canary:8 --scenario acp --mutation drops_command_terminal_meta
+1 canary_acp_shows_failed_patch_diff canary:8 --scenario acp --mutation shows_failed_patch_diff
+1 canary_acp_marks_non_zero_exit_completed canary:8 --scenario acp --mutation marks_non_zero_exit_completed
 1 canary_board_steer_redelivered_after_heed canary:40 --scenario board_steer --mutation steer_redelivered_after_heed
 1 canary_board_heed_from_stale_claim canary:40 --scenario board_steer --mutation heed_from_stale_claim
 1 canary_board_leases_never_expire canary:50 --scenario board --mutation leases_never_expire

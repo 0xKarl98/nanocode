@@ -47,10 +47,14 @@ pub enum AcpMutation {
     DropsUnknownSessionCode,
     SharesGateFactsAcrossHosts,
     AdvertisesFixedModelMutable,
+    ExposesNestedCodeCell,
+    DropsCommandTerminalMeta,
+    ShowsFailedPatchDiff,
+    MarksNonZeroExitCompleted,
 }
 
 impl AcpMutation {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 11] = [
         Self::None,
         Self::PreInitAllowed,
         Self::ReplaysInterruptedOnLoad,
@@ -58,6 +62,10 @@ impl AcpMutation {
         Self::DropsUnknownSessionCode,
         Self::SharesGateFactsAcrossHosts,
         Self::AdvertisesFixedModelMutable,
+        Self::ExposesNestedCodeCell,
+        Self::DropsCommandTerminalMeta,
+        Self::ShowsFailedPatchDiff,
+        Self::MarksNonZeroExitCompleted,
     ];
 
     #[must_use]
@@ -70,12 +78,18 @@ impl AcpMutation {
             Self::DropsUnknownSessionCode => "drops_unknown_session_code",
             Self::SharesGateFactsAcrossHosts => "shares_gate_facts_across_hosts",
             Self::AdvertisesFixedModelMutable => "advertises_fixed_model_mutable",
+            Self::ExposesNestedCodeCell => "exposes_nested_code_cell",
+            Self::DropsCommandTerminalMeta => "drops_command_terminal_meta",
+            Self::ShowsFailedPatchDiff => "shows_failed_patch_diff",
+            Self::MarksNonZeroExitCompleted => "marks_non_zero_exit_completed",
         }
     }
 
     #[must_use]
     pub fn parse(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|mutation| mutation.name() == name)
+        Self::ALL
+            .into_iter()
+            .find(|mutation| mutation.name() == name)
     }
 
     #[must_use]
@@ -99,6 +113,10 @@ impl AcpMutation {
             Self::DropsUnknownSessionCode => Mutation::AcpDropsUnknownSessionCode,
             Self::SharesGateFactsAcrossHosts => Mutation::AcpSharesGateFactsAcrossHosts,
             Self::AdvertisesFixedModelMutable => Mutation::AcpAdvertisesFixedModelMutable,
+            Self::ExposesNestedCodeCell => Mutation::AcpExposesNestedCodeCell,
+            Self::DropsCommandTerminalMeta => Mutation::AcpDropsCommandTerminalMeta,
+            Self::ShowsFailedPatchDiff => Mutation::AcpShowsFailedPatchDiff,
+            Self::MarksNonZeroExitCompleted => Mutation::AcpMarksNonZeroExitCompleted,
         });
     }
 }
@@ -211,8 +229,9 @@ impl SimAcpBackend {
             tools: Arc::new(NoEffects),
             workspace: None,
         }));
-        let store = nanocode::session_store(nanocode_gates::GateStateStore::new(Arc::clone(&facts)))
-            .map_err(|error| format!("session store: {error}"))?;
+        let store =
+            nanocode::session_store(nanocode_gates::GateStateStore::new(Arc::clone(&facts)))
+                .map_err(|error| format!("session store: {error}"))?;
         Ok((store, facts))
     }
 
@@ -351,8 +370,7 @@ impl AcpBackend for SimAcpBackend {
     fn new_session<'a>(
         &'a self,
         request: NewSessionRequest,
-    ) -> HostFuture<'a, Result<ActiveSession<Self::SessionState>, RpcError>>
-    {
+    ) -> HostFuture<'a, Result<ActiveSession<Self::SessionState>, RpcError>> {
         Box::pin(async move {
             let mut thinking = Thinking::Medium;
             for option in &request.config_options {
@@ -421,8 +439,7 @@ impl AcpBackend for SimAcpBackend {
     fn load_session<'a>(
         &'a self,
         request: LoadSessionRequest,
-    ) -> HostFuture<'a, Result<LoadedSession<Self::SessionState>, RpcError>>
-    {
+    ) -> HostFuture<'a, Result<LoadedSession<Self::SessionState>, RpcError>> {
         Box::pin(async move {
             if request.cwd == Path::new("/sim/missing") {
                 return Err(RpcError::invalid_params("cwd does not exist: /sim/missing"));
@@ -503,7 +520,11 @@ impl AcpBackend for SimAcpBackend {
                 .map_err(|error| RpcError::internal(error.to_string()))?;
             let total = all.len();
             let end = page_end.min(total);
-            let slice = if offset < total { &all[offset..end] } else { &[] };
+            let slice = if offset < total {
+                &all[offset..end]
+            } else {
+                &[]
+            };
             let next_cursor = (total > page_end).then(|| encode_cursor(page_end));
             let sessions = slice
                 .iter()
@@ -516,7 +537,11 @@ impl AcpBackend for SimAcpBackend {
                         .unwrap_or_else(|| Path::new(WORKSPACE_A))
                         .display()
                         .to_string(),
-                    title: summary.record.title.clone().or_else(|| summary.preview.clone()),
+                    title: summary
+                        .record
+                        .title
+                        .clone()
+                        .or_else(|| summary.preview.clone()),
                     updated_at: Some(format_unix_ms_iso8601(summary.record.updated_at_ms)),
                 })
                 .collect();
@@ -587,9 +612,7 @@ impl AcpBackend for SimAcpBackend {
         })
     }
 
-    fn shutdown<'a>(
-        &'a self,
-    ) -> HostFuture<'a, Result<(), RpcError>> {
+    fn shutdown<'a>(&'a self) -> HostFuture<'a, Result<(), RpcError>> {
         Box::pin(async move {
             if let Some((store, _)) = &self.shared {
                 let _ = store.flush().await;
@@ -662,7 +685,9 @@ async fn drive_phase_one(
     let pre_init = recv_until_id(&mut out_rx, 1, &mut updates).await?;
     stats.fetch_add(1, Ordering::Relaxed);
     if pre_init["error"]["code"].as_i64() != Some(-32600) {
-        return Err(format!("pre-init request did not return -32600: {pre_init}"));
+        return Err(format!(
+            "pre-init request did not return -32600: {pre_init}"
+        ));
     }
 
     send_json(
@@ -721,7 +746,9 @@ async fn drive_phase_one(
     let sse_rejected = recv_until_id(&mut out_rx, 4, &mut updates).await?;
     stats.fetch_add(1, Ordering::Relaxed);
     if sse_rejected["error"]["code"].as_i64() != Some(-32602) {
-        return Err(format!("sse mcp server not rejected with -32602: {sse_rejected}"));
+        return Err(format!(
+            "sse mcp server not rejected with -32602: {sse_rejected}"
+        ));
     }
 
     send_json(
@@ -781,7 +808,9 @@ async fn drive_phase_one(
         .filter_map(|choice| choice["value"].as_str().map(str::to_owned))
         .collect();
     if advertised_models.is_empty() {
-        return Err(format!("missing model configOption on session/new: {created}"));
+        return Err(format!(
+            "missing model configOption on session/new: {created}"
+        ));
     }
     for (idx, model_value) in advertised_models.iter().enumerate() {
         let req_id = 600 + i64::try_from(idx).unwrap_or(0);
@@ -837,8 +866,8 @@ async fn drive_phase_one(
         .recv()
         .await
         .ok_or_else(|| "outbound closed before parse error".to_owned())?;
-    let parse_err: Value =
-        serde_json::from_str(&parse_err_line).map_err(|error| format!("decode parse err: {error}"))?;
+    let parse_err: Value = serde_json::from_str(&parse_err_line)
+        .map_err(|error| format!("decode parse err: {error}"))?;
     if parse_err["error"]["code"].as_i64() != Some(-32700) {
         return Err(format!("malformed line did not return -32700: {parse_err}"));
     }
@@ -895,10 +924,14 @@ async fn drive_phase_one(
     }
     for update in &updates {
         if update["params"]["update"]["sessionUpdate"].as_str() == Some("usage_update") {
-            let used = update["params"]["update"]["used"].as_u64().unwrap_or(u64::MAX);
+            let used = update["params"]["update"]["used"]
+                .as_u64()
+                .unwrap_or(u64::MAX);
             let size = update["params"]["update"]["size"].as_u64().unwrap_or(0);
             if used > size {
-                return Err(format!("usage_update used {used} exceeded size {size}: {update}"));
+                return Err(format!(
+                    "usage_update used {used} exceeded size {size}: {update}"
+                ));
             }
         }
     }
@@ -1032,7 +1065,9 @@ async fn drive_phase_one(
                 .any(|item| item["sessionId"].as_str() == Some(session_id.as_str()))
         });
     if !found {
-        return Err(format!("session/list did not include {session_id}: {listed}"));
+        return Err(format!(
+            "session/list did not include {session_id}: {listed}"
+        ));
     }
 
     send_json(
@@ -1215,7 +1250,9 @@ async fn drive_phase_two(
     let (pipe_out_tx, pipe_out_rx) = mpsc::channel::<String>(CHANNEL_CAPACITY);
     let pipe_server = AcpServer::new(backend_pipe);
     let pipe_task =
-        nanocode_platform::spawn_task(async move { pipe_server.run(pipe_in_rx, pipe_out_tx).await });
+        nanocode_platform::spawn_task(
+            async move { pipe_server.run(pipe_in_rx, pipe_out_tx).await },
+        );
     drop(pipe_out_rx);
     send_json(
         &pipe_in_tx,
@@ -1229,6 +1266,433 @@ async fn drive_phase_two(
     .await?;
     let _ = pipe_task.await;
     drop(pipe_in_tx);
+    Ok(())
+}
+
+fn make_agent_event(
+    kind: nanocode::agent::events::AgentEventKind,
+    payload: Value,
+) -> Result<nanocode::agent::events::AgentEvent, String> {
+    let encoded = nanocode::agent::events::EventPayload::encode(&payload)
+        .map_err(|error| format!("encode event: {error}"))?;
+    Ok(nanocode::agent::events::AgentEvent {
+        protocol_version: 1,
+        request_id: Arc::from("sim-req"),
+        seq: 1,
+        kind,
+        payload: encoded,
+    })
+}
+
+fn verify_tool_cards() -> Result<(), String> {
+    use nanocode::agent::events::AgentEventKind::{ToolCall, ToolResult};
+    use nanocode::agent::session::{ToolOutcome, TranscriptItem};
+    use nanocode_agent_host::acp::{
+        ToolKind, TurnStreamMapper, classify_tool_kind, replay_transcript_with,
+    };
+    use nanocode_agent_host::tool_display::{describe_tool, resolve_path};
+
+    fn get<'a>(v: &'a [Value], id: &str, su: &str) -> Result<&'a Value, String> {
+        v.iter()
+            .find(|u| u["toolCallId"] == id && u["sessionUpdate"] == su)
+            .ok_or_else(|| format!("missing {id} {su}"))
+    }
+    let chk = |ok: bool, msg: &str| if ok { Ok(()) } else { Err(msg.to_owned()) };
+    let call = |id: &str, tool: &str, a: Value| {
+        make_agent_event(
+            ToolCall,
+            json!({"call_id": id, "tool": tool, "arguments": a, "model_call_index": 0}),
+        )
+    };
+    let res = |id: &str, tool: &str, st: &str, r: Value, s: Value| {
+        make_agent_event(
+            ToolResult,
+            json!({"call_id": id, "tool": tool, "status": st, "duration_ns": 100, "result": r, "structured_result": s}),
+        )
+    };
+    let to_j = |v: &[nanocode_agent_host::acp::SessionUpdate]| {
+        v.iter()
+            .map(|u| serde_json::to_value(u).map_err(|e| e.to_string()))
+            .collect::<Result<Vec<_>, _>>()
+    };
+    let cwd = Path::new(WORKSPACE_A);
+    let mut live = TurnStreamMapper::for_replay(cwd, true);
+    let mut out = Vec::new();
+    let cmd = "set -e\necho \"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"\nprintf \"%s\\n\" done";
+    let ok_p = "*** Begin Patch\n*** Update File: invoice.py\n@@\n-old1\n+new1\n@@\n-old2\n+new2\n*** Add File: extra.py\n+x = 1\n*** Delete File: dead.py\n*** Update File: old.py\n*** Move to: moved.py\n@@\n-a\n+b\n*** End Patch";
+    let bad_p = "*** Begin Patch\n*** Update File: invoice.py\n@@\n-nope\n+bad\n*** End Patch";
+    let blk = |t: &str| json!({"content_blocks": [{"type": "text", "text": t}]});
+    let cl = format!("{WORKSPACE_A}/CHANGELOG.md");
+    for ev in &[
+        call(
+            "c1",
+            "exec",
+            json!(
+                "const r = await tools.exec_command({cmd}); text('--- sec ---'); text('exit_code=' + r.exit_code);"
+            ),
+        )?,
+        call("c1/code-1", "exec_command", json!({"cmd": cmd}))?,
+        res(
+            "c1/code-1",
+            "exec_command",
+            "completed",
+            json!("Chunk ID: a\nWall time: 0.1s\nProcess exited with code 1\nOutput:\nFAILED\n"),
+            json!({"exit_code": 1, "output": "FAILED\n"}),
+        )?,
+        call("c1/code-2", "apply_patch", json!(ok_p))?,
+        res(
+            "c1/code-2",
+            "apply_patch",
+            "completed",
+            json!("Success (verification failed test)"),
+            json!({}),
+        )?,
+        call("c1/code-3", "apply_patch", json!(bad_p))?,
+        res(
+            "c1/code-3",
+            "apply_patch",
+            "failed",
+            json!("apply_patch verification failed: context not found"),
+            Value::Null,
+        )?,
+        res(
+            "c1",
+            "exec",
+            "completed",
+            json!(
+                "Script completed\nWall time 0.1s\nOutput:\n--- sec ---\nexit_code=1\nError: caught\n"
+            ),
+            Value::Null,
+        )?,
+        call("solo", "exec", json!({"code": "text(6 * 7);"}))?,
+        res(
+            "solo",
+            "exec",
+            "completed",
+            blk("Script completed\nWall time 0.0s\nOutput:\n42"),
+            Value::Null,
+        )?,
+        call("thr", "exec", json!({"code": "throw new Error('boom');"}))?,
+        res(
+            "thr",
+            "exec",
+            "failed",
+            blk("Script failed\nWall time 0.0s\nOutput:\nScript error:\nError: boom"),
+            Value::Null,
+        )?,
+        call("yc", "exec", json!({"code": "text('before');"}))?,
+        res(
+            "yc",
+            "exec",
+            "completed",
+            json!("Script running with cell ID 7\nWall time 0.1s\nOutput:\nbefore"),
+            Value::Null,
+        )?,
+        call("yw", "wait", json!({"cell_id": "7"}))?,
+        res(
+            "yw",
+            "wait",
+            "completed",
+            json!("Script completed\nWall time 0.2s\nOutput:\nafter"),
+            Value::Null,
+        )?,
+        call("cb", "Bash", json!({"command": "echo ok"}))?,
+        res(
+            "cb",
+            "Bash",
+            "completed",
+            blk("ok\n"),
+            json!({"stdout": "ok\n", "stderr": "", "exit_code": 0}),
+        )?,
+        call(
+            "bg",
+            "Bash",
+            json!({"command": "sleep 9", "run_in_background": true}),
+        )?,
+        res(
+            "bg",
+            "Bash",
+            "completed",
+            json!("{\"background\":true,\"task_id\":\"t1\",\"stdout\":\"started\"}"),
+            Value::Null,
+        )?,
+        call("w1", "Write", json!({"file_path": cl, "content": "v1\n"}))?,
+        res("w1", "Write", "completed", json!("Wrote"), Value::Null)?,
+        call("w2", "Write", json!({"file_path": cl, "content": "v2\n"}))?,
+        res(
+            "w2",
+            "Write",
+            "completed",
+            json!("Wrote"),
+            json!({"originalFile": "v1\n"}),
+        )?,
+        res(
+            "orphan-1",
+            "Bash",
+            "unknown",
+            json!("HOST_CRASHED"),
+            Value::Null,
+        )?,
+    ] {
+        out.extend(live.map_event(ev));
+    }
+    out.extend(live.finish_turn(false));
+    live.begin_turn(true);
+    for ev in &[
+        call(
+            "stale-stdin",
+            "write_stdin",
+            json!({"session_id": 42, "chars": ""}),
+        )?,
+        res(
+            "stale-stdin",
+            "write_stdin",
+            "completed",
+            json!("Chunk ID: z\nWall time: 0.1s\nProcess exited with code 1\nOutput:\nbroke\n"),
+            json!({"exit_code": 1, "output": "broke\n"}),
+        )?,
+        call("hang", "bash", json!({"command": "sleep 25"}))?,
+    ] {
+        out.extend(live.map_event(ev));
+    }
+    out.extend(live.finish_turn(true));
+    let lj = to_j(&out)?;
+    chk(
+        !lj.iter().any(|u| u["toolCallId"] == "c1"),
+        "leaked outer c1",
+    )?;
+    let cmd_c = get(&lj, "c1/code-1", "tool_call")?;
+    chk(
+        cmd_c["title"] == cmd
+            && cmd_c["name"] == "exec_command"
+            && cmd_c["content"][0]["type"] == "terminal"
+            && cmd_c["_meta"]["terminal_info"]["terminal_id"] == "c1/code-1",
+        "bad terminal call",
+    )?;
+    chk(
+        lj.iter().any(|u| {
+            u["toolCallId"] == "c1/code-1" && u["_meta"]["terminal_output"]["data"] == "FAILED\n"
+        }),
+        "bad terminal_output",
+    )?;
+    chk(
+        lj.iter().any(|u| {
+            u["toolCallId"] == "c1/code-1"
+                && u["status"] == "failed"
+                && u["_meta"]["terminal_exit"]["exit_code"] == 1
+        }),
+        "bad terminal_exit",
+    )?;
+    chk(
+        lj.iter().any(|u| {
+            u["toolCallId"] == "cb"
+                && u["status"] == "completed"
+                && u["_meta"]["terminal_exit"]["exit_code"] == 0
+        }),
+        "claude Bash missing exit_code 0",
+    )?;
+    chk(
+        lj.iter()
+            .any(|u| u["toolCallId"] == "bg" && u["_meta"]["terminal_exit"]["exit_code"].is_null()),
+        "background Bash got synthetic exit_code 0",
+    )?;
+    chk(
+        lj.iter().any(|u| {
+            u["toolCallId"] == "hang"
+                && u["status"] == "failed"
+                && u["_meta"]["terminal_exit"]["terminal_id"] == "hang"
+        }),
+        "cancelled command stuck in_progress",
+    )?;
+    let ok_u = get(&lj, "c1/code-2", "tool_call_update")?;
+    let diffs = ok_u["content"].as_array().ok_or("no diffs")?;
+    let inv_n = diffs
+        .iter()
+        .filter(|d| d["type"] == "diff" && d["path"] == format!("{WORKSPACE_A}/invoice.py"))
+        .count();
+    let add_ok = diffs
+        .iter()
+        .any(|d| d["path"] == format!("{WORKSPACE_A}/extra.py") && d["oldText"].is_null());
+    let mv_ok = diffs
+        .iter()
+        .any(|d| d["path"] == format!("{WORKSPACE_A}/moved.py"));
+    let fake = diffs.iter().any(|d| {
+        d["oldText"]
+            .as_str()
+            .is_some_and(|s| s.contains("[file deleted]") || s.contains("[moved"))
+    });
+    chk(
+        ok_u["status"] == "completed" && inv_n == 2 && add_ok && mv_ok && !fake,
+        "bad multi-file diffs or false-positive failure",
+    )?;
+    let bad_u = get(&lj, "c1/code-3", "tool_call_update")?;
+    chk(
+        bad_u["status"] == "failed"
+            && !bad_u["content"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|i| i["type"] == "diff"))
+            && bad_u["title"]
+                .as_str()
+                .is_some_and(|t| t.contains("context not found")),
+        "bad fail patch",
+    )?;
+    let solo_c = get(&lj, "solo", "tool_call")?;
+    chk(
+        solo_c["kind"] == "other"
+            && solo_c.get("rawInput").is_none()
+            && get(&lj, "solo", "tool_call_update")?["content"][0]["content"]["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("42")),
+        "bad solo script card",
+    )?;
+    let thr_u = get(&lj, "thr", "tool_call_update")?;
+    let thr_t = thr_u["content"][0]["content"]["text"]
+        .as_str()
+        .unwrap_or_default();
+    chk(
+        thr_u["status"] == "failed"
+            && thr_t.contains("Error: boom")
+            && !thr_t.contains("Script error:"),
+        "bad throw card",
+    )?;
+    let yc_t = get(&lj, "yc", "tool_call_update")?["content"][0]["content"]["text"]
+        .as_str()
+        .unwrap_or_default();
+    chk(
+        yc_t.contains("before") && yc_t.contains("after"),
+        "yielded cell dropped pre-yield output",
+    )?;
+    let w1_u = get(&lj, "w1", "tool_call_update")?;
+    chk(
+        w1_u["content"][0]["type"] == "content"
+            && w1_u["content"][0]["content"]["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("v1")),
+        "whole-file write must emit code block not fake diff",
+    )?;
+    chk(
+        get(&lj, "w2", "tool_call_update")?["content"][0]["oldText"] == "v1\n",
+        "write with originalFile did not emit diff",
+    )?;
+    chk(
+        get(&lj, "orphan-1", "tool_call").is_ok()
+            && get(&lj, "orphan-1", "tool_call_update")?["status"] == "failed",
+        "orphan ToolResult missing ToolCall",
+    )?;
+    chk(
+        get(&lj, "stale-stdin", "tool_call").is_ok()
+            && get(&lj, "stale-stdin", "tool_call_update")?["status"] == "failed",
+        "untracked write_stdin failure dropped",
+    )?;
+    let tr = |id: &str, n: &str, a: Value| TranscriptItem::Tool {
+        call_id: id.into(),
+        name: n.into(),
+        arguments: a.to_string(),
+        parent_call_id: None,
+    };
+    let tr_r = |id: &str, o: Value, outcome: ToolOutcome| TranscriptItem::ToolResult {
+        call_id: id.into(),
+        output: o.to_string(),
+        outcome,
+    };
+    let codex_gate = json!({"output": [{"type": "input_text", "text": "Script completed\nWall time 0.0 seconds\nOutput:\n"}, {"type": "input_text", "text": "hello-codex"}], "success": true, "structured_result": null});
+    let pi_read_gate = json!({"tool_name": "read", "content": [{"type": "text", "text": "__pycache__/\n"}], "is_error": false, "success": true});
+    let pi_fail_gate = json!({"tool_name": "bash", "content": [{"type": "text", "text": "FAIL\n\nCommand exited with code 1"}], "is_error": true, "success": false});
+    let pi_ok_gate = json!({"tool_name": "bash", "content": [{"type": "text", "text": "OK\n"}], "is_error": false, "success": true});
+    let hist = [
+        tr(
+            "cs",
+            "exec",
+            json!({"type": "tool_use", "id": "cs", "name": "exec", "input": {"code": "text('hello-codex');"}}),
+        ),
+        tr_r("cs", codex_gate, ToolOutcome::Completed),
+        tr(
+            "pr",
+            "read",
+            json!({"path": format!("{WORKSPACE_A}/.gitignore")}),
+        ),
+        tr_r("pr", pi_read_gate, ToolOutcome::Completed),
+        tr("pb1", "bash", json!({"command": "false"})),
+        tr_r("pb1", pi_fail_gate, ToolOutcome::Failed),
+        tr("pb2", "bash", json!({"command": "echo OK"})),
+        tr_r("pb2", pi_ok_gate, ToolOutcome::Completed),
+        tr("g1", "Glob", json!({"pattern": "**/*"})),
+        TranscriptItem::ToolResult {
+            call_id: "g1".into(),
+            output: "invoice.py".into(),
+            outcome: ToolOutcome::Completed,
+        },
+    ];
+    let rep = to_j(&replay_transcript_with(&hist, cwd, true))?;
+    let cs_t = get(&rep, "cs", "tool_call_update")?["content"][0]["content"]["text"]
+        .as_str()
+        .unwrap_or_default();
+    chk(
+        get(&rep, "cs", "tool_call")?["kind"] == "other"
+            && cs_t.contains("hello-codex")
+            && !cs_t.contains("input_text")
+            && !cs_t.contains("Script completed"),
+        "gate envelope leaked in replay",
+    )?;
+    chk(
+        get(&rep, "pr", "tool_call_update")?["content"][0]["content"]["text"] == "__pycache__/\n",
+        "pi read gate envelope leaked",
+    )?;
+    chk(
+        rep.iter()
+            .any(|u| u["toolCallId"] == "pb1" && u["_meta"]["terminal_output"]["data"] == "FAIL")
+            && rep.iter().any(|u| {
+                u["toolCallId"] == "pb1"
+                    && u["status"] == "failed"
+                    && u["_meta"]["terminal_exit"]["exit_code"] == 1
+            }),
+        "pi failing bash replay broken",
+    )?;
+    chk(
+        rep.iter()
+            .any(|u| u["toolCallId"] == "pb2" && u["_meta"]["terminal_output"]["data"] == "OK\n")
+            && rep.iter().any(|u| {
+                u["toolCallId"] == "pb2"
+                    && u["status"] == "completed"
+                    && u["_meta"]["terminal_exit"]["exit_code"] == 0
+            }),
+        "pi clean bash replay broken",
+    )?;
+    let bt = char::from(b'`');
+    chk(
+        get(&rep, "g1", "tool_call")?["title"] == format!("Find {bt}**/*{bt}"),
+        "glob not backticked",
+    )?;
+    chk(
+        resolve_path(Path::new("/work"), "../../etc/passwd") == Path::new("/etc/passwd")
+            && resolve_path(Path::new(""), "../../a") == Path::new("../../a"),
+        "resolve_path excess .. broken",
+    )?;
+    chk(
+        classify_tool_kind("cat") == ToolKind::Read
+            && classify_tool_kind("rg") == ToolKind::Search
+            && classify_tool_kind("http_get") == ToolKind::Fetch,
+        "classify_tool_kind fallback broken",
+    )?;
+    chk(
+        describe_tool(
+            "write_stdin",
+            &json!({"session_id": 1, "chars": "a\n\u{1b}\u{03}"}),
+        )
+        .input
+            == "a⏎\n⎋^C",
+        "TUI visible_input regression",
+    )?;
+    chk(
+        describe_tool(
+            "Edit",
+            &json!({"file_path": "a.py", "old_string": "x", "new_string": "y"}),
+        )
+        .input
+            == "*** Update File: a.py\n@@\n-x\n+y\n",
+        "TUI lines_patch regression",
+    )?;
+    chk(describe_tool("update_plan", &json!({"plan": [{"step": "a", "status": "completed"}, {"step": "b", "status": "in_progress"}, {"step": "c", "status": "pending"}]})).input == "✓ a\n▸ b\n○ c", "TUI steps regression")?;
     Ok(())
 }
 
@@ -1249,7 +1713,8 @@ where
     });
     let crash_at = crash_after
         .map(|duration| clock.now_ns() + u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX));
-    let ended = Executor::new(Arc::clone(clock), Rng::derive(seed, label)).run(vec![task], crash_at);
+    let ended =
+        Executor::new(Arc::clone(clock), Rng::derive(seed, label)).run(vec![task], crash_at);
     let result = outcome.get();
     (ended, (*result).clone())
 }
@@ -1305,7 +1770,7 @@ fn simulate(seed: u64, mutation: AcpMutation) -> AcpOutcome {
                     ),
                 );
                 match (ended2, res2) {
-                    (Ended::Finished, Some(Ok(()))) => None,
+                    (Ended::Finished, Some(Ok(()))) => verify_tool_cards().err(),
                     (Ended::Finished, Some(Err(error))) => Some(error),
                     (ended, other) => Some(format!("phase 2 ended {ended:?} with {other:?}")),
                 }
