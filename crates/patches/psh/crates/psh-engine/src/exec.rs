@@ -18,7 +18,7 @@ use crate::builtins;
 use crate::builtins::trap::{self, TrapKey};
 use crate::expand::{self, Ctx};
 use crate::fd::{Fd, FdObj, Pump};
-use crate::host::{ChildFd, OpenOptions, SpawnSpec, error_text};
+use crate::host::{ChildFd, ExitStatus, OpenOptions, SpawnSpec, error_text};
 use crate::now::Now;
 use crate::options::{SetOpt, Shopt};
 use crate::pipe;
@@ -2825,12 +2825,23 @@ pub(crate) struct ExtOpts {
 /// Starts an external command and waits for it, pumping its pipes to engine objects.
 pub(crate) async fn run_external_with(
     vp: &mut Vp,
-    mut argv: Vec<Vec<u8>>,
+    argv: Vec<Vec<u8>>,
     assigns: Vec<(String, Vec<u8>)>,
     opts: ExtOpts,
 ) -> R {
+    run_external_status(vp, argv, assigns, opts)
+        .await
+        .map(ExitStatus::code)
+}
+
+pub(crate) async fn run_external_status(
+    vp: &mut Vp,
+    mut argv: Vec<Vec<u8>>,
+    assigns: Vec<(String, Vec<u8>)>,
+    opts: ExtOpts,
+) -> Result<ExitStatus, Unwind> {
     if argv.is_empty() {
-        return Ok(0);
+        return Ok(ExitStatus::Exited(0));
     }
     let name = argv[0].clone();
     let mut shown = String::from_utf8_lossy(&name).into_owned();
@@ -2839,7 +2850,7 @@ pub(crate) async fn run_external_with(
             "{shown}: restricted: cannot specify `/' in command names"
         ))
         .await;
-        return Ok(1);
+        return Ok(ExitStatus::Exited(1));
     }
     let program = if opts.shell || name.contains(&b'/') {
         name.clone()
@@ -2860,7 +2871,7 @@ pub(crate) async fn run_external_with(
                         .into_owned();
                 }
                 vp.error(&format!("{shown}: command not found")).await;
-                return Ok(127);
+                return Ok(ExitStatus::Exited(127));
             }
         }
     };
@@ -2872,7 +2883,7 @@ pub(crate) async fn run_external_with(
         && let Some(b) = builtins::get(vp, base)
     {
         argv[0] = base.to_vec();
-        return builtins::call(vp, b, &argv).await;
+        return builtins::call(vp, b, &argv).await.map(ExitStatus::Exited);
     }
     let program = match opts.exec && !opts.shell {
         true => vp.abs_path(program.strip_prefix(b"./").unwrap_or(&program)),
@@ -2941,7 +2952,7 @@ pub(crate) async fn run_external_with(
     } else {
         match spawn_program(vp, program, argv, env, sig_ignore, &name).await {
             Ok(s) => s,
-            Err(r) => return r,
+            Err(r) => return r.map(ExitStatus::Exited),
         }
     };
     let mut proc = ProcGuard {
@@ -3037,7 +3048,7 @@ pub(crate) async fn run_external_with(
                 if let Some(p) = proc.proc.borrow_mut().take() {
                     p.release();
                 }
-                return Ok(128 + sig);
+                return Ok(ExitStatus::Signaled(sig));
             }
         }
     };
@@ -3045,9 +3056,10 @@ pub(crate) async fn run_external_with(
     let st = match (waited, stop_text) {
         (Waited::Exited(st), _) => st,
         (Waited::Stopped(sig), Some(text)) => {
-            return Ok(stopped_job(vp, proc, wait, text, sig).await);
+            let code = stopped_job(vp, proc, wait, text, sig).await;
+            return Ok(ExitStatus::Exited(code));
         }
-        (Waited::Stopped(sig), None) => return Ok(128 + sig),
+        (Waited::Stopped(sig), None) => return Ok(ExitStatus::Exited(128 + sig)),
     };
     let int = 1u64 << crate::host::SIGINT;
     if vp.top
@@ -3079,7 +3091,7 @@ pub(crate) async fn run_external_with(
             crate::host::ExitStatus::Exited(_) => None,
         });
     }
-    Ok(st.code())
+    Ok(st)
 }
 
 struct ExtWait {
