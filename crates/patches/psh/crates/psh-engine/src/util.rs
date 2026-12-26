@@ -17,7 +17,7 @@ use std::time::Duration;
 use crate::fd::{Fd, FdObj, bad_fd};
 use crate::host::{DirEntry, ExitStatus, ExtraMetadata, Metadata, OpenOptions, SIGPIPE};
 use crate::signals::Gives;
-use crate::state::{R, Unwind, Vp};
+use crate::state::{R, Vp};
 
 pub use crate::host::Access;
 
@@ -219,19 +219,20 @@ pub(crate) async fn run(
     argv: Vec<Vec<u8>>,
     assigns: Vec<(String, Vec<u8>)>,
 ) -> R {
+    if !is_nested_shell(entry) {
+        crate::builtins::hash::remember_utility(vp, &argv[0]).await;
+    }
     let r = run_with(vp, entry, argv, assigns, false).await;
     if vp.top && !is_nested_shell(entry) {
         vp.sigs.child_ended(&vp.core);
     }
-    r.map(ExitStatus::code)
+    r
 }
 
 /// Runs a utility for `exec`, in place of the shell: a `bash` run so keeps the
 /// caller's `$$` and `SHLVL`, as the process it replaces would (D1410).
 pub(crate) async fn run_exec(vp: &mut Vp, entry: &'static UtilEntry, argv: Vec<Vec<u8>>) -> R {
-    run_with(vp, entry, argv, Vec::new(), true)
-        .await
-        .map(ExitStatus::code)
+    run_with(vp, entry, argv, Vec::new(), true).await
 }
 
 async fn run_with(
@@ -240,7 +241,7 @@ async fn run_with(
     argv: Vec<Vec<u8>>,
     assigns: Vec<(String, Vec<u8>)>,
     in_place: bool,
-) -> Result<ExitStatus, Unwind> {
+) -> R {
     // A virtual process, started where externals start (D1411).
     if is_nested_shell(entry) {
         let opts = crate::exec::ExtOpts {
@@ -248,10 +249,7 @@ async fn run_with(
             exec: in_place,
             ..Default::default()
         };
-        return crate::exec::run_external_status(vp, argv, assigns, opts).await;
-    }
-    if !in_place {
-        crate::builtins::hash::remember_utility(vp, &argv[0]).await;
+        return crate::exec::run_external_with(vp, argv, assigns, opts).await;
     }
     let env = vp.env(&assigns);
     let name = String::from_utf8_lossy(&argv[0]).into_owned();
@@ -272,7 +270,6 @@ async fn run_with(
         env,
         out: Vec::new(),
         write_error: None,
-        forwarded: None,
         zone: None,
         tty: None,
         replay: replay.clone(),
@@ -324,7 +321,7 @@ async fn run_with(
                 blocking::Replay::settle(&replay).await;
                 ctx.out.clear();
                 ctx.write_error = None;
-                ctx.forwarded = None;
+                ctx.vp.child_status = None;
             }
             Err(sig) => break Err(sig),
         }
@@ -344,13 +341,13 @@ async fn run_with(
                 .action(crate::builtins::trap::TrapKey::Signal(pipe))
                 .is_some_and(|a| a.is_empty());
             if ctx.write_error == Some(io::ErrorKind::BrokenPipe) && !ignored {
-                return Ok(ExitStatus::Signaled(pipe));
+                return Ok(ctx.forward_status(ExitStatus::Signaled(pipe)));
             }
-            Ok(ctx.forwarded.unwrap_or(ExitStatus::Exited(status)))
+            Ok(status)
         }
         // The shell is ending, or the signal ended the utility as it would have ended
         // a program: what it had buffered is dropped with it.
-        Err(sig) => Ok(ExitStatus::Signaled(sig)),
+        Err(sig) => Ok(ctx.forward_status(ExitStatus::Signaled(sig))),
     }
 }
 
@@ -367,7 +364,6 @@ pub struct UtilCtx<'v> {
     /// A failed stdout write (a flush before a read, say): every later write fails with
     /// it, so a utility writing into a closed pipe stops (EPIPE).
     write_error: Option<io::ErrorKind>,
-    forwarded: Option<ExitStatus>,
     /// The time zone, once [`UtilCtx::load_zone`] ran (`Some(None)`: none readable).
     zone: Option<Option<crate::builtins::strftime::Zone>>,
     tty: Option<bool>,
@@ -433,7 +429,7 @@ impl UtilChild {
     }
 
     pub async fn wait(&mut self) -> i32 {
-        self.wait_status().await.code()
+        std::future::poll_fn(|cx| self.poll_wait(cx)).await
     }
 }
 
@@ -1107,7 +1103,7 @@ impl UtilCtx<'_> {
     }
 
     pub fn forward_status(&mut self, status: ExitStatus) -> i32 {
-        self.forwarded = Some(status);
+        self.vp.child_status = Some(status);
         status.code()
     }
 
@@ -1174,12 +1170,13 @@ impl UtilCtx<'_> {
             UtilChild {
                 fut: Box::pin(async move {
                     let mut sub = sub;
-                    match run_wrapped(&mut sub, argv, Vec::new(), cleared).await {
-                        Ok(status) => status,
-                        Err(Unwind::Exit(code)) if code == 128 + SIGPIPE => {
+                    let r = run_wrapped(&mut sub, argv, Vec::new(), cleared).await;
+                    match r {
+                        Err(crate::state::Unwind::Exit(code)) if code == 128 + SIGPIPE => {
                             ExitStatus::Signaled(SIGPIPE)
                         }
                         Err(u) => ExitStatus::Exited(u.status(sub.status)),
+                        Ok(code) => sub.child_status.unwrap_or(ExitStatus::Exited(code)),
                     }
                 }),
                 status: None,
@@ -1279,23 +1276,21 @@ async fn run_wrapped(
     argv: Vec<Vec<u8>>,
     assigns: Vec<(String, Vec<u8>)>,
     cleared: bool,
-) -> Result<ExitStatus, Unwind> {
+) -> R {
     if argv.is_empty() {
-        return Ok(ExitStatus::Exited(0));
+        return Ok(0);
     }
     let name = argv[0].clone();
     if STANDALONE_BUILTINS.iter().any(|b| b.as_bytes() == name) {
         vp.program = true;
-        return crate::exec::run_builtin(vp, argv, assigns)
-            .await
-            .map(ExitStatus::Exited);
+        return crate::exec::run_builtin(vp, argv, assigns).await;
     }
     if let Some(e) = lookup(vp, &name).await {
-        return Box::pin(run_with(vp, e, argv, assigns, false)).await;
+        return Box::pin(run(vp, e, argv, assigns)).await;
     }
     let opts = crate::exec::ExtOpts {
         cleared,
         ..crate::exec::ExtOpts::default()
     };
-    crate::exec::run_external_status(vp, argv, assigns, opts).await
+    crate::exec::run_external_with(vp, argv, assigns, opts).await
 }

@@ -136,9 +136,10 @@ pub async fn run(ctx: &mut UtilCtx<'_>, argv: &[Vec<u8>]) -> i32 {
     let shown = String::from_utf8_lossy(&command[0]).into_owned();
     let mut child = ctx.spawn(command, SpawnEnv::default()).await;
     // 0 (or inf) means no limit.
-    let done = if secs == 0.0 || secs.is_infinite() {
-        Some(child.wait_status().await)
-    } else {
+    if secs == 0.0 || secs.is_infinite() {
+        return ctx.forward_status(child.wait_status().await);
+    }
+    let done = {
         let mut timer = Box::pin(ctx.sleep(Duration::from_secs_f64(secs)));
         std::future::poll_fn(|cx| {
             if let Poll::Ready(s) = child.poll_status(cx) {
