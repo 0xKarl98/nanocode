@@ -733,9 +733,7 @@ impl Scan<'_, '_, '_> {
                 } else if nested || self.walk(&path, clean, false)? {
                     any = true;
                     if collect && whole {
-                        if !nested {
-                            remaining -= 1;
-                        }
+                        remaining -= usize::from(!nested);
                         let mut shown = path;
                         shown.push(b'/');
                         self.found.push(shown);

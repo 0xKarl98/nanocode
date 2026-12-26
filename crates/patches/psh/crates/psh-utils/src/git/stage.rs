@@ -896,6 +896,7 @@ pub fn mv(git: &Git<'_>, io: &mut Io<'_>, args: &[String]) -> Res<i32> {
 
 /// git clean: the untracked files go, and with -d the directories nothing tracks.
 pub fn clean(git: &Git<'_>, io: &mut Io<'_>, args: &[String]) -> Res<i32> {
+    use Untracked::{Clean, Normal};
     let (mut force, mut dry, mut dirs, mut quiet) = (false, false, false, false);
     let mut paths = Vec::new();
     for (i, arg) in args.iter().enumerate() {
@@ -938,46 +939,51 @@ pub fn clean(git: &Git<'_>, io: &mut Io<'_>, args: &[String]) -> Res<i32> {
         .map_err(|p| Error::Fatal(format!("{p}: '{p}' is outside repository")))?;
     let work = Work::new(&git.repo, &root)?;
     let env = env_of(git);
-    let mode = if dirs {
-        Untracked::Clean
-    } else {
-        Untracked::Normal
-    };
+    let mode = if dirs { Clean } else { Normal };
     let others = untracked(&work, mode, &spec, &env)?;
     work.answered()?;
     let fs = git.repo.fs;
-    let mut emptied = Vec::new();
-    let mut covered: Option<&[u8]> = None;
-    for path in &others {
+    let mut emptied: Vec<Vec<u8>> = Vec::new();
+    let mut covered: Option<Vec<u8>> = None;
+    for path in others {
         if dirs && paths.is_empty() && !path.starts_with(&git.prefix) {
             continue;
         }
-        let mut action = if dry { "Would remove" } else { "Removing" };
+        let shown = (!quiet && covered.as_deref().is_none_or(|dir| !path.starts_with(dir)))
+            .then(|| quote_path(&shown_plain(&path, &git.prefix)));
+        let shown = shown.as_deref().map(String::from_utf8_lossy);
         if let Some(dir) = path.strip_suffix(b"/") {
-            if !dirs || git.prefix.starts_with(path) {
+            if !dirs || git.prefix.starts_with(&path) {
                 continue;
             }
             if fs
                 .stat_opt(&join(&join(&root, dir), b".git"), false)?
                 .is_some()
             {
-                action = "Skipping repository";
-            } else if !dry {
-                emptied.push(dir);
+                if let Some(shown) = shown {
+                    writeln!(io.out, "Skipping repository {shown}")?;
+                }
+                continue;
             }
-        } else if !dry {
-            git.op(Op::Remove(join(&root, path)));
-        }
-        if !quiet && covered.is_none_or(|dir| !path.starts_with(dir)) {
-            let shown = quote_path(&shown_plain(path, &git.prefix));
-            writeln!(io.out, "{action} {}", String::from_utf8_lossy(&shown))?;
-            if path.ends_with(b"/") {
+            if !dry {
+                emptied.push(join(&root, dir));
+            }
+            if shown.is_some() {
                 covered = Some(path);
             }
+        } else if !dry {
+            git.op(Op::Remove(join(&root, &path)));
+        }
+        if let Some(shown) = shown {
+            writeln!(
+                io.out,
+                "{} {shown}",
+                if dry { "Would remove" } else { "Removing" }
+            )?;
         }
     }
-    for dir in emptied.into_iter().rev() {
-        git.op(Op::Rmdir(join(&root, dir)));
+    while let Some(dir) = emptied.pop() {
+        git.op(Op::Rmdir(dir));
     }
     Ok(0)
 }
