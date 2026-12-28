@@ -4,14 +4,14 @@ use nanocode::antigravity::{AntigravityHarness, FAMILY, GoogleBuilder};
 use nanocode::pi::PiBuilder;
 use nanocode::{
     ClaudeHarness, ClaudeModel, CodexHarness, Model, ModelSelection, Nanocode, OpenAi, Runner,
-    RunnerServerConfig, ServiceTier, Thinking,
+    RunnerServerConfig, RuntimeBackend, ServiceTier, Thinking,
     agent::{Agent, AgentEvents},
     claude::ClaudeClient,
     durability::SessionStore,
 };
 
 use crate::{
-    cli::{GatewayArg, GatewayArgs, RemoteArgs, RunnerModeArg},
+    cli::{GatewayArg, GatewayArgs, HarnessArg, RemoteArgs, RunnerModeArg},
     opencode_go::{Api, OpenCodeGo},
     openrouter::OpenRouter,
     tempo::Tempo,
@@ -578,6 +578,83 @@ impl ModelClients {
             Route::OpenRouter => self.openrouter.is_some(),
             Route::Offline => self.offline.is_some(),
         }
+    }
+
+    pub(crate) async fn check_stored_model(
+        &self,
+        route: Route,
+        model: &ModelSelection,
+    ) -> Result<()> {
+        if route != Route::Native || native_model(model) {
+            return Ok(());
+        }
+        let Some(harness @ (HarnessArg::Codex | HarnessArg::Claude)) =
+            HarnessArg::named(model.family().as_str())
+        else {
+            return Ok(());
+        };
+        if self.codex_models().is_some_and(|models| models.is_err()) {
+            self.listed().await?;
+        }
+        let (resolved, candidate) = self.select_model(Some(harness), Some(model.as_str()))?;
+        if resolved != route || candidate != *model {
+            return Err(
+                format!("stored model {model} no longer resolves to the same route").into(),
+            );
+        }
+        Ok(())
+    }
+
+    fn custom_models_for(&self, harness: HarnessArg) -> bool {
+        self.custom_openai.is_some()
+            || (harness == HarnessArg::Claude && self.has_custom_claude_endpoint())
+    }
+
+    pub(crate) fn select_model(
+        &self,
+        harness: Option<HarnessArg>,
+        value: Option<&str>,
+    ) -> Result<(Route, ModelSelection)> {
+        let value = value.map(str::trim);
+        if value == Some("") {
+            return Err("model value must not be empty".into());
+        }
+        if harness == Some(HarnessArg::Pi) {
+            let id = value.unwrap_or(nanocode::pi::DEFAULT_MODEL);
+            return Ok((Route::Native, nanocode::pi::PiHarness::selection(id)));
+        }
+        let gemini = value.is_some_and(|id| id.to_ascii_lowercase().starts_with("gemini-"));
+        if harness == Some(HarnessArg::Antigravity) || (harness.is_none() && gemini) {
+            let id = value.unwrap_or(nanocode::antigravity::DEFAULT_MODEL);
+            AntigravityHarness::new().validate_model(id)?;
+            return Ok((Route::Native, AntigravityHarness::selection(id)));
+        }
+        let Some(id) = value else {
+            let requested = harness.map(crate::family);
+            return Ok((Route::Native, self.default_model(requested.as_ref())?));
+        };
+        let Some(harness) = harness else {
+            return self.resolve(id);
+        };
+        let family = crate::family(harness);
+        if gemini && self.custom_models_for(harness) {
+            return Ok((Route::Native, ModelSelection::new(family, id)));
+        }
+        let (route, model) = self.resolve(id)?;
+        if route == Route::Native
+            && harness == HarnessArg::Codex
+            && model.family() == nanocode::HarnessFamily::Claude
+            && !model.is_anthropic_model()
+        {
+            return Err(unknown_model(id, self));
+        }
+        if follows_harness(route, &model, &family) {
+            return Ok((route, on_harness(&model, &family)));
+        }
+        if family != model.family() {
+            return Err(format!("model {id} does not belong to the {family} harness").into());
+        }
+        Ok((route, model))
     }
 
     pub(crate) fn resolve(&self, value: &str) -> Result<(Route, ModelSelection)> {

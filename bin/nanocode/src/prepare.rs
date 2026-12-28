@@ -26,120 +26,12 @@ pub(super) fn prepare<'a>(
                 "this binary supplies its own Codex client; --gateway is unavailable".into(),
             );
         }
-        let saved = defaults::load(&home).await?;
-        let saved_harness = saved.harness()?;
-        let saved_model = saved.model.clone().filter(|_| {
-            args.model.is_none()
-                && args
-                    .harness
-                    .is_none_or(|harness| Some(harness) == saved_harness)
-        });
-        let requested_model = args.model.clone().or_else(|| saved_model.clone());
-        let requested_harness = args
-            .harness
-            .or_else(|| saved_harness.filter(|_| args.model.is_none()));
-        let pi = requested_harness == Some(crate::HarnessArg::Pi);
-        let antigravity = match requested_harness {
-            Some(harness) => harness == crate::HarnessArg::Antigravity,
-            None => requested_model
-                .as_deref()
-                .is_some_and(|model| model.starts_with("gemini-")),
-        };
-        if !antigravity
-            && !pi
-            && requested_model
-                .as_deref()
-                .is_none_or(|model| clients.resolve(model).is_err())
-        {
-            clients.listed().await?;
-        }
-        let (route, model) = match (&requested_model, requested_harness) {
-            (model, _) if pi => (
-                host::Route::Native,
-                nanocode::pi::PiHarness::selection(
-                    model
-                        .clone()
-                        .unwrap_or_else(|| nanocode::pi::DEFAULT_MODEL.to_owned()),
-                ),
-            ),
-            (model, _) if antigravity => (
-                host::Route::Native,
-                nanocode::antigravity::AntigravityHarness::selection(
-                    model
-                        .clone()
-                        .unwrap_or_else(|| nanocode::antigravity::DEFAULT_MODEL.to_owned()),
-                ),
-            ),
-            (Some(model), harness) => {
-                let (route, model) =
-                    clients.resolve(model).map_err(|error| match &saved_model {
-                        Some(_) => format!(
-                            "the default model saved in {}: {error}; change it with nc default",
-                            defaults::path(&home).display()
-                        )
-                        .into(),
-                        None => error,
-                    })?;
-                let model = match harness {
-                    Some(harness) if host::follows_harness(route, &model, &family(harness)) => {
-                        host::on_harness(&model, &family(harness))
-                    }
-                    _ => model,
-                };
-                if let Some(harness) = harness
-                    && family(harness) != model.family()
-                {
-                    return Err(format!(
-                        "model {} does not belong to the {} harness",
-                        route.label(&model),
-                        family(harness)
-                    )
-                    .into());
-                }
-                (route, model)
-            }
-            (None, harness) => {
-                let requested = harness.map(family);
-                (
-                    host::Route::Native,
-                    clients.default_model(requested.as_ref())?,
-                )
-            }
-        };
-        clients.check_auth_model(route, &model)?;
-        if let Some(gateway) = &gateway
-            && route == host::Route::Native
-        {
-            gateway.check(&model)?;
-        }
-        let defaulted = requested_model.is_none()
-            && requested_harness.is_none()
-            && clients.codex_models().is_none();
-        let capabilities = model.capabilities(nanocode::ModelTransport::Native);
-        let saved_thinking = saved
-            .thinking()?
-            .filter(|thinking| capabilities.supports_thinking(*thinking));
-        let saved_tier = saved
-            .tier()?
-            .filter(|tier| capabilities.supports_service_tier(*tier));
-        let thinking = match (&args.thinking, saved_thinking) {
-            (Some(value), _) => host::parse_thinking(value)?,
-            (None, Some(thinking)) => thinking,
-            (None, None) if defaulted && capabilities.supports_thinking(Thinking::Xhigh) => {
-                Thinking::Xhigh
-            }
-            (None, None) => model.default_thinking(),
-        };
-        model
-            .capabilities(nanocode::ModelTransport::Native)
-            .check_thinking(thinking)?;
-        let tier = match &args.tier {
-            Some(value) => host::parse_tier(value)?,
-            None => saved_tier.unwrap_or(ServiceTier::Standard),
-        };
-        model
-            .capabilities(nanocode::ModelTransport::Native)
-            .check_service_tier(tier)?;
+        let Selection {
+            route,
+            model,
+            thinking,
+            tier,
+        } = selection(args, &clients, &home, gateway.as_ref()).await?;
         let clients = if route == host::Route::Offline {
             let server = crate::offline::ensure_ready(notify).await?;
             clients.offline(server)
@@ -256,5 +148,82 @@ pub(super) fn prepare<'a>(
             runner_events,
             tab_notice,
         })
+    })
+}
+
+pub(super) struct Selection {
+    pub(super) route: host::Route,
+    pub(super) model: ModelSelection,
+    pub(super) thinking: Thinking,
+    pub(super) tier: ServiceTier,
+}
+
+pub(super) async fn selection(
+    args: &SessionArgs,
+    clients: &ModelClients,
+    home: &Path,
+    gateway: Option<&host::Gateway>,
+) -> Result<Selection> {
+    let saved = defaults::load(home).await?;
+    let saved_harness = saved.harness()?;
+    let saved_model = saved.model.as_deref().filter(|_| {
+        args.model.is_none()
+            && args
+                .harness
+                .is_none_or(|harness| Some(harness) == saved_harness)
+    });
+    let requested = args.model.as_deref().or(saved_model);
+    let harness = args
+        .harness
+        .or(saved_harness.filter(|_| args.model.is_none()));
+    let defaulted = requested.is_none() && harness.is_none() && clients.codex_models().is_none();
+    if !matches!(harness, Some(HarnessArg::Pi | HarnessArg::Antigravity))
+        && requested.is_none_or(|id| clients.resolve(id).is_err())
+    {
+        clients.listed().await?;
+    }
+    let (route, model) = clients.select_model(harness, requested).map_err(|error| {
+        if saved_model.is_some() {
+            format!(
+                "the default model saved in {}: {error}; change it with nc default",
+                defaults::path(home).display()
+            )
+            .into()
+        } else {
+            error
+        }
+    })?;
+    clients.check_auth_model(route, &model)?;
+    if let Some(gateway) = gateway
+        && route == host::Route::Native
+    {
+        gateway.check(&model)?;
+    }
+    let capabilities = model.capabilities(nanocode::ModelTransport::Native);
+    let saved_thinking = saved
+        .thinking()?
+        .filter(|t| capabilities.supports_thinking(*t));
+    let saved_tier = saved
+        .tier()?
+        .filter(|t| capabilities.supports_service_tier(*t));
+    let thinking = match (&args.thinking, saved_thinking) {
+        (Some(value), _) => host::parse_thinking(value)?,
+        (None, Some(thinking)) => thinking,
+        (None, None) if defaulted && capabilities.supports_thinking(Thinking::Xhigh) => {
+            Thinking::Xhigh
+        }
+        (None, None) => model.default_thinking(),
+    };
+    capabilities.check_thinking(thinking)?;
+    let tier = match &args.tier {
+        Some(value) => host::parse_tier(value)?,
+        None => saved_tier.unwrap_or(ServiceTier::Standard),
+    };
+    capabilities.check_service_tier(tier)?;
+    Ok(Selection {
+        route,
+        model,
+        thinking,
+        tier,
     })
 }

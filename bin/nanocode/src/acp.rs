@@ -18,11 +18,11 @@ use nanocode_sync::mpsc;
 use crate::{
     app,
     cli::{CodexOrchestrationArg, HarnessArg, SessionArgs},
-    defaults, family, hedge_policy,
+    family, hedge_policy,
     host::{
         self, Gateway, Host, HostConfig, ModelClients, Result, Route, RunnerConfigs, Subagents,
     },
-    models, runner_failure, sessions, working_state_policy,
+    models, prepare, runner_failure, sessions, working_state_policy,
 };
 
 const INBOUND_CHANNEL_CAPACITY: usize = 64;
@@ -30,10 +30,36 @@ const OUTBOUND_CHANNEL_CAPACITY: usize = 256;
 
 struct CliSessionState {
     shutdown: Box<dyn FnOnce() -> HostFuture<'static, ()> + Send>,
+    selection_error: Option<SelectionError>,
     route: Route,
     model: ModelSelection,
     thinking: Thinking,
     tier: ServiceTier,
+}
+
+enum SelectionError {
+    Harness,
+    Model(host::Error),
+}
+
+impl SelectionError {
+    fn message(&self) -> String {
+        match self {
+            Self::Harness => {
+                "Requested harness unavailable. Start a new session with a valid harness."
+                    .to_owned()
+            }
+            Self::Model(error) => format!(
+                "Model unavailable. Confirm the current model or start a new session. {error}"
+            ),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum SessionKind {
+    New,
+    Loaded { mutable_model: bool },
 }
 
 struct CliAcpBackend {
@@ -158,69 +184,15 @@ impl CliAcpBackend {
                 "this binary supplies its own Codex client; --gateway is unavailable".into(),
             );
         }
-        let saved = defaults::load(&home).await?;
-        let saved_harness = saved.harness()?;
-        let saved_model = saved.model.clone().filter(|_| {
-            args.model.is_none()
-                && args
-                    .harness
-                    .is_none_or(|harness| Some(harness) == saved_harness)
-        });
-        let requested_model = args.model.clone().or_else(|| saved_model.clone());
-        let requested_harness = args
-            .harness
-            .or_else(|| saved_harness.filter(|_| args.model.is_none()));
-        let pi = requested_harness == Some(HarnessArg::Pi);
-        let antigravity = match requested_harness {
-            Some(harness) => harness == HarnessArg::Antigravity,
-            None => requested_model
-                .as_deref()
-                .is_some_and(|model| model.starts_with("gemini-")),
-        };
-        if !antigravity
-            && !pi
-            && requested_model
-                .as_deref()
-                .is_none_or(|model| clients.resolve(model).is_err())
-        {
-            clients.listed().await?;
+        let prepare::Selection {
+            route: default_route,
+            model: default_model,
+            thinking: default_thinking,
+            tier: default_tier,
+        } = prepare::selection(&args, &clients, &home, gateway.as_ref()).await?;
+        if !clients.serves_route(default_route) {
+            return Err(format!("ACP cannot serve {}", default_route.label(&default_model)).into());
         }
-        let (default_route, default_model) = resolve_selection(
-            &clients,
-            requested_model.as_deref(),
-            requested_harness,
-            &home,
-            saved_model.is_some(),
-        )?;
-        if let Some(gateway) = &gateway
-            && default_route == Route::Native
-        {
-            gateway.check(&default_model)?;
-        }
-        let defaulted = requested_model.is_none()
-            && requested_harness.is_none()
-            && clients.codex_models().is_none();
-        let capabilities = default_model.capabilities(ModelTransport::Native);
-        let saved_thinking = saved
-            .thinking()?
-            .filter(|thinking| capabilities.supports_thinking(*thinking));
-        let saved_tier = saved
-            .tier()?
-            .filter(|tier| capabilities.supports_service_tier(*tier));
-        let default_thinking = match (&args.thinking, saved_thinking) {
-            (Some(value), _) => host::parse_thinking(value)?,
-            (None, Some(thinking)) => thinking,
-            (None, None) if defaulted && capabilities.supports_thinking(Thinking::Xhigh) => {
-                Thinking::Xhigh
-            }
-            (None, None) => default_model.default_thinking(),
-        };
-        capabilities.check_thinking(default_thinking)?;
-        let default_tier = match &args.tier {
-            Some(value) => host::parse_tier(value)?,
-            None => saved_tier.unwrap_or(ServiceTier::Standard),
-        };
-        capabilities.check_service_tier(default_tier)?;
         nanocode::codex_tools::apply_patch::set_lenient_matching(args.lenient_patches);
         if let Some(min_wait_ms) = args.min_wait_ms {
             nanocode_process::set_min_wait_ms(min_wait_ms);
@@ -362,9 +334,22 @@ impl CliAcpBackend {
         thinking: Thinking,
         tier: ServiceTier,
         mutable_model: bool,
+        selection_error: Option<&SelectionError>,
     ) -> Vec<ConfigOption> {
+        let mut selected = self.model_config_option(route, model, mutable_model);
+        let mut harness = harness_config_option(&model.family());
+        if let Some(error) = selection_error {
+            selected.description = Some(error.message());
+            if matches!(error, SelectionError::Harness) {
+                harness.description.clone_from(&selected.description);
+            }
+        }
+        harness
+            .options
+            .retain(|option| option.value == harness.current_value);
         vec![
-            self.model_config_option(route, model, mutable_model),
+            selected,
+            harness,
             thinking_config_option(model, thinking),
             tier_config_option(model, tier),
         ]
@@ -384,7 +369,7 @@ impl CliAcpBackend {
                 for (offered, candidate, about) in group.models {
                     if offered != route
                         || candidate.family() != current.family()
-                        || !self.gateway_allows(offered, &candidate)
+                        || self.check_model(offered, &candidate).is_err()
                     {
                         continue;
                     }
@@ -420,32 +405,94 @@ impl CliAcpBackend {
         }
     }
 
-    fn resolve_config_model(
+    fn config_model(
         &self,
-        selected: &str,
-        current_family: &HarnessFamily,
-    ) -> std::result::Result<(Route, ModelSelection), RpcError> {
-        let trimmed = selected.trim();
-        if trimmed.is_empty() {
-            return Err(RpcError::invalid_params("model value must not be empty"));
+        harness: Option<HarnessArg>,
+        id: Option<&str>,
+    ) -> Result<(Route, ModelSelection)> {
+        let (route, model) = self.clients.select_model(harness, id)?;
+        self.check_model(route, &model)?;
+        Ok((route, model))
+    }
+
+    fn check_model(&self, route: Route, model: &ModelSelection) -> Result<()> {
+        if !self.clients.serves_route(route) {
+            return Err(format!("ACP cannot serve {}", route.label(model)).into());
         }
-        if current_family.as_str() == nanocode::pi::FAMILY {
-            return Ok((
-                Route::Native,
-                nanocode::pi::PiHarness::selection(trimmed.to_owned()),
-            ));
-        }
-        if current_family.as_str() == nanocode::antigravity::FAMILY
-            || trimmed.starts_with("gemini-")
+        self.clients.check_auth_model(route, model)?;
+        if route == Route::Native
+            && let Some(gateway) = &self.gateway
         {
-            return Ok((
-                Route::Native,
-                nanocode::antigravity::AntigravityHarness::selection(trimmed.to_owned()),
-            ));
+            gateway.check(model)?;
         }
-        self.clients
-            .resolve(trimmed)
-            .map_err(|error| RpcError::invalid_params(error.to_string()))
+        Ok(())
+    }
+
+    fn initial_model(
+        &self,
+        entries: &[InitialConfigOption],
+        route: &mut Route,
+        model: &mut ModelSelection,
+        kind: SessionKind,
+    ) -> std::result::Result<(), SelectionError> {
+        let value = |name| {
+            entries
+                .iter()
+                .find(|e| e.config_id == name)
+                .map(|e| &e.value)
+        };
+        let harness = match value("harness") {
+            None => None,
+            Some(ConfigOptionValue::Select(name)) => {
+                Some(HarnessArg::named(name).ok_or(SelectionError::Harness)?)
+            }
+            Some(_) => return Err(SelectionError::Harness),
+        };
+        let current = HarnessArg::named(model.family().as_str());
+        let change = harness.is_some_and(|h| family(h) != model.family());
+        if change && matches!(kind, SessionKind::Loaded { .. }) {
+            return Err(SelectionError::Harness);
+        }
+        let requested = harness.or(match (kind, current) {
+            (SessionKind::Loaded { .. }, _)
+            | (_, Some(HarnessArg::Pi | HarnessArg::Antigravity)) => current,
+            _ => self.args.harness,
+        });
+        let selected = match value("model") {
+            None if !change => return Ok(()),
+            None => self.config_model(harness, None),
+            Some(ConfigOptionValue::Select(id)) if !change && id == &route.label(model) => {
+                return Ok(());
+            }
+            Some(ConfigOptionValue::Select(id)) => self.config_model(requested, Some(id)),
+            Some(_) => Err("model requires a string value".into()),
+        };
+        match selected {
+            Ok((next_route, next_model)) => {
+                if let SessionKind::Loaded { mutable_model } = kind
+                    && (next_route != *route
+                        || next_model.family() != model.family()
+                        || (!mutable_model && next_model != *model))
+                {
+                    return Err(SelectionError::Model(
+                        "The stored session cannot switch to the requested model.".into(),
+                    ));
+                }
+                (*route, *model) = (next_route, next_model);
+                Ok(())
+            }
+            Err(error) if change => {
+                let retained = self.config_model(harness, Some(&route.label(model)));
+                let Ok((next_route, next_model)) =
+                    retained.or_else(|_| self.config_model(harness, None))
+                else {
+                    return Err(SelectionError::Harness);
+                };
+                (*route, *model) = (next_route, next_model);
+                Err(SelectionError::Model(error))
+            }
+            Err(error) => Err(SelectionError::Model(error)),
+        }
     }
 
     fn apply_initial_options(
@@ -455,58 +502,10 @@ impl CliAcpBackend {
         model: &mut ModelSelection,
         thinking: &mut Thinking,
         tier: &mut ServiceTier,
-        allow_harness_change: bool,
-        allow_model_change: bool,
-    ) {
-        if allow_harness_change {
-            for entry in entries {
-                if entry.config_id != "harness" {
-                    continue;
-                }
-                let ConfigOptionValue::Select(selected) = &entry.value else {
-                    continue;
-                };
-                if let Some(harness) = HarnessArg::named(selected) {
-                    let next_family = family(harness);
-                    if let Ok(next_model) = self.default_model_for_harness(harness)
-                        && self.gateway_allows(Route::Native, &next_model)
-                    {
-                        *route = Route::Native;
-                        *model = next_model;
-                        clamp_model_settings(model, thinking, tier);
-                    } else if host::follows_harness(*route, model, &next_family) {
-                        let next_model = host::on_harness(model, &next_family);
-                        if self.gateway_allows(*route, &next_model) {
-                            *model = next_model;
-                            clamp_model_settings(model, thinking, tier);
-                        }
-                    }
-                }
-            }
-        }
-        if allow_harness_change || allow_model_change {
-            for entry in entries {
-                if entry.config_id != "model" {
-                    continue;
-                }
-                let ConfigOptionValue::Select(selected) = &entry.value else {
-                    continue;
-                };
-                if let Ok((next_route, next_model)) =
-                    self.resolve_config_model(selected, &model.family())
-                {
-                    let same_family = next_model.family() == model.family();
-                    let allowed = (allow_harness_change
-                        || (allow_model_change && same_family && next_route == *route))
-                        && self.gateway_allows(next_route, &next_model);
-                    if allowed {
-                        *route = next_route;
-                        *model = next_model;
-                        clamp_model_settings(model, thinking, tier);
-                    }
-                }
-            }
-        }
+        kind: SessionKind,
+    ) -> Option<SelectionError> {
+        let selection_error = self.initial_model(entries, route, model, kind).err();
+        clamp_model_settings(model, thinking, tier);
         for entry in entries {
             let ConfigOptionValue::Select(selected) = &entry.value else {
                 continue;
@@ -533,27 +532,59 @@ impl CliAcpBackend {
                 _ => {}
             }
         }
+        selection_error
     }
 
-    fn gateway_allows(&self, route: Route, model: &ModelSelection) -> bool {
-        self.gateway
-            .as_ref()
-            .is_none_or(|gateway| route != Route::Native || gateway.check(model).is_ok())
-    }
-
-    fn default_model_for_harness(&self, harness: HarnessArg) -> Result<ModelSelection> {
-        match harness {
-            HarnessArg::Pi => Ok(nanocode::pi::PiHarness::selection(
-                nanocode::pi::DEFAULT_MODEL.to_owned(),
-            )),
-            HarnessArg::Antigravity => Ok(nanocode::antigravity::AntigravityHarness::selection(
-                nanocode::antigravity::DEFAULT_MODEL.to_owned(),
-            )),
-            HarnessArg::Codex | HarnessArg::Claude => self
-                .clients
-                .default_model(Some(&family(harness)))
-                .map_err(Into::into),
+    async fn change_model(
+        &self,
+        session: &mut ActiveSession<CliSessionState>,
+        selected: &str,
+    ) -> std::result::Result<(), RpcError> {
+        if selected == session.state.route.label(&session.state.model) {
+            return Ok(());
         }
+        let harness = HarnessArg::named(session.state.model.family().as_str());
+        let (route, model) = self
+            .config_model(harness, Some(selected))
+            .map_err(|error| RpcError::invalid_params(error.to_string()))?;
+        if route == session.state.route && model == session.state.model {
+            return Ok(());
+        }
+        if session.agent.capabilities().model == nanocode::Mutability::Fixed {
+            return Err(RpcError::invalid_params(
+                "model is fixed for this session; start a new session to change models",
+            ));
+        }
+        if model.family() != session.state.model.family() || route != session.state.route {
+            return Err(RpcError::invalid_params(
+                "cannot change the harness or route mid-session",
+            ));
+        }
+        session
+            .agent
+            .set_harness_model(model.clone())
+            .await
+            .map_err(|error| RpcError::invalid_params(error.to_string()))?;
+        let mut thinking = session.state.thinking;
+        let mut tier = session.state.tier;
+        clamp_model_settings(&model, &mut thinking, &mut tier);
+        if thinking != session.state.thinking {
+            session
+                .agent
+                .set_thinking(thinking)
+                .await
+                .map_err(|error| RpcError::internal(error.to_string()))?;
+        }
+        if tier != session.state.tier {
+            app::apply_tier(&session.agent, &model, tier)
+                .await
+                .map_err(|error| RpcError::internal(error.to_string()))?;
+        }
+        session.state.model = model;
+        session.state.thinking = thinking;
+        session.state.tier = tier;
+        session.context_window_tokens = self.context_window_tokens(&session.state.model);
+        Ok(())
     }
 
     fn context_window_tokens(&self, model: &ModelSelection) -> u64 {
@@ -629,7 +660,7 @@ impl AcpBackend for CliAcpBackend {
             let tier = record
                 .initial
                 .map_or(ServiceTier::Standard, |initial| initial.service_tier);
-            Ok(self.active_config_options(route, &record.model, thinking, tier, false))
+            Ok(self.active_config_options(route, &record.model, thinking, tier, false, None))
         })
     }
 
@@ -642,14 +673,13 @@ impl AcpBackend for CliAcpBackend {
             let mut model = self.default_model.clone();
             let mut thinking = self.default_thinking;
             let mut tier = self.default_tier;
-            self.apply_initial_options(
+            let selection_error = self.apply_initial_options(
                 &request.config_options,
                 &mut route,
                 &mut model,
                 &mut thinking,
                 &mut tier,
-                true,
-                true,
+                SessionKind::New,
             );
             let host = self
                 .build_host(&request.cwd, &request.mcp_servers, &model, thinking)
@@ -669,8 +699,14 @@ impl AcpBackend for CliAcpBackend {
             }
             let session_id = agent.session_id().to_owned();
             let mutable_model = agent.capabilities().model != nanocode::Mutability::Fixed;
-            let config_options =
-                self.active_config_options(route, &model, thinking, tier, mutable_model);
+            let config_options = self.active_config_options(
+                route,
+                &model,
+                thinking,
+                tier,
+                mutable_model,
+                selection_error.as_ref(),
+            );
             let context_window_tokens = self.context_window_tokens(&model);
             let shutdown = shutdown_host(host);
             Ok(ActiveSession {
@@ -679,6 +715,7 @@ impl AcpBackend for CliAcpBackend {
                 context_window_tokens,
                 config_options,
                 state: CliSessionState {
+                    selection_error,
                     shutdown,
                     route,
                     model,
@@ -720,14 +757,13 @@ impl AcpBackend for CliAcpBackend {
             }
             let route = Route::of(stored.summary.record.provider.as_deref())
                 .map_err(|error| RpcError::internal(error.to_string()))?;
-            if !self.clients.serves_route(route) {
-                return Err(RpcError::internal(format!(
-                    "session {} runs {}, which this build does not offer",
-                    request.session_id,
-                    route.label(&stored.summary.record.model)
-                )));
-            }
-            Ok(())
+            let model = &stored.summary.record.model;
+            self.check_model(route, model)
+                .map_err(|error| RpcError::invalid_params(error.to_string()))?;
+            self.clients
+                .check_stored_model(route, model)
+                .await
+                .map_err(|error| RpcError::invalid_params(error.to_string()))
         })
     }
 
@@ -754,13 +790,8 @@ impl AcpBackend for CliAcpBackend {
             let mut model = stored.summary.record.model.clone();
             let mut route = Route::of(stored.summary.record.provider.as_deref())
                 .map_err(|error| RpcError::internal(error.to_string()))?;
-            if !self.clients.serves_route(route) {
-                return Err(RpcError::internal(format!(
-                    "session {} runs {}, which this build does not offer",
-                    request.session_id,
-                    route.label(&model)
-                )));
-            }
+            self.check_model(route, &model)
+                .map_err(|error| RpcError::invalid_params(error.to_string()))?;
             let checkpoint_thinking = stored
                 .checkpoint_thinking()
                 .map_err(|error| RpcError::internal(error.to_string()))?;
@@ -808,14 +839,13 @@ impl AcpBackend for CliAcpBackend {
             let previous_model = model.clone();
             let previous_thinking = thinking;
             let previous_tier = tier;
-            self.apply_initial_options(
+            let selection_error = self.apply_initial_options(
                 &request.config_options,
                 &mut route,
                 &mut model,
                 &mut thinking,
                 &mut tier,
-                false,
-                mutable_model,
+                SessionKind::Loaded { mutable_model },
             );
             if model != previous_model
                 && let Err(error) = agent.set_harness_model(model.clone()).await
@@ -839,8 +869,14 @@ impl AcpBackend for CliAcpBackend {
                 return Err(RpcError::internal(error.to_string()));
             }
             let session_id = agent.session_id().to_owned();
-            let config_options =
-                self.active_config_options(route, &model, thinking, tier, mutable_model);
+            let config_options = self.active_config_options(
+                route,
+                &model,
+                thinking,
+                tier,
+                mutable_model,
+                selection_error.as_ref(),
+            );
             let context_window_tokens = self.context_window_tokens(&model);
             let shutdown = shutdown_host(host);
             Ok(LoadedSession {
@@ -850,6 +886,7 @@ impl AcpBackend for CliAcpBackend {
                     context_window_tokens,
                     config_options,
                     state: CliSessionState {
+                        selection_error,
                         shutdown,
                         route,
                         model,
@@ -973,57 +1010,13 @@ impl AcpBackend for CliAcpBackend {
                     session.state.tier = tier;
                 }
                 "model" => {
-                    let mutable_model =
-                        session.agent.capabilities().model != nanocode::Mutability::Fixed;
-                    let (route, model) =
-                        self.resolve_config_model(selected, &session.state.model.family())?;
-                    if route == session.state.route && model == session.state.model {
-                        return Ok(self.active_config_options(
-                            session.state.route,
-                            &session.state.model,
-                            session.state.thinking,
-                            session.state.tier,
-                            mutable_model,
-                        ));
+                    self.change_model(session, selected).await?;
+                    if matches!(
+                        session.state.selection_error,
+                        Some(SelectionError::Model(_))
+                    ) {
+                        session.state.selection_error = None;
                     }
-                    if !mutable_model {
-                        return Err(RpcError::invalid_params(
-                            "model is fixed for this session; start a new session to change models",
-                        ));
-                    }
-                    if model.family() != session.state.model.family()
-                        || route != session.state.route
-                        || !self.gateway_allows(route, &model)
-                    {
-                        return Err(RpcError::invalid_params(
-                            "switching to a different harness, route, or disallowed model is not supported mid-session",
-                        ));
-                    }
-                    session
-                        .agent
-                        .set_harness_model(model.clone())
-                        .await
-                        .map_err(|error| RpcError::invalid_params(error.to_string()))?;
-                    let mut thinking = session.state.thinking;
-                    let mut tier = session.state.tier;
-                    clamp_model_settings(&model, &mut thinking, &mut tier);
-                    if thinking != session.state.thinking {
-                        session
-                            .agent
-                            .set_thinking(thinking)
-                            .await
-                            .map_err(|error| RpcError::internal(error.to_string()))?;
-                    }
-                    if tier != session.state.tier {
-                        app::apply_tier(&session.agent, &model, tier)
-                            .await
-                            .map_err(|error| RpcError::internal(error.to_string()))?;
-                    }
-                    session.state.model = model;
-                    session.state.thinking = thinking;
-                    session.state.tier = tier;
-                    session.context_window_tokens =
-                        self.context_window_tokens(&session.state.model);
                 }
                 other => {
                     return Err(RpcError::invalid_params(format!(
@@ -1038,8 +1031,16 @@ impl AcpBackend for CliAcpBackend {
                 session.state.thinking,
                 session.state.tier,
                 mutable_model,
+                session.state.selection_error.as_ref(),
             ))
         })
+    }
+
+    fn check_prompt(&self, state: &CliSessionState) -> std::result::Result<(), RpcError> {
+        match &state.selection_error {
+            Some(error) => Err(RpcError::invalid_params(error.message())),
+            None => Ok(()),
+        }
     }
 
     fn close_session<'a>(
@@ -1056,69 +1057,6 @@ impl AcpBackend for CliAcpBackend {
 
     fn shutdown<'a>(&'a self) -> HostFuture<'a, std::result::Result<(), RpcError>> {
         Box::pin(async move { Ok(()) })
-    }
-}
-
-fn resolve_selection(
-    clients: &ModelClients,
-    requested_model: Option<&str>,
-    requested_harness: Option<HarnessArg>,
-    home: &Path,
-    from_saved: bool,
-) -> Result<(Route, ModelSelection)> {
-    let pi = requested_harness == Some(HarnessArg::Pi);
-    let antigravity = match requested_harness {
-        Some(harness) => harness == HarnessArg::Antigravity,
-        None => requested_model.is_some_and(|model| model.starts_with("gemini-")),
-    };
-    match (requested_model, requested_harness) {
-        (model, _) if pi => Ok((
-            Route::Native,
-            nanocode::pi::PiHarness::selection(
-                model
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| nanocode::pi::DEFAULT_MODEL.to_owned()),
-            ),
-        )),
-        (model, _) if antigravity => Ok((
-            Route::Native,
-            nanocode::antigravity::AntigravityHarness::selection(
-                model
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| nanocode::antigravity::DEFAULT_MODEL.to_owned()),
-            ),
-        )),
-        (Some(model), harness) => {
-            let (route, model) = clients.resolve(model).map_err(|error| match from_saved {
-                true => format!(
-                    "the default model saved in {}: {error}; change it with nc default",
-                    defaults::path(home).display()
-                )
-                .into(),
-                false => error,
-            })?;
-            let model = match harness {
-                Some(harness) if host::follows_harness(route, &model, &family(harness)) => {
-                    host::on_harness(&model, &family(harness))
-                }
-                _ => model,
-            };
-            if let Some(harness) = harness
-                && family(harness) != model.family()
-            {
-                return Err(format!(
-                    "model {} does not belong to the {} harness",
-                    route.label(&model),
-                    family(harness)
-                )
-                .into());
-            }
-            Ok((route, model))
-        }
-        (None, harness) => {
-            let requested = harness.map(family);
-            Ok((Route::Native, clients.default_model(requested.as_ref())?))
-        }
     }
 }
 

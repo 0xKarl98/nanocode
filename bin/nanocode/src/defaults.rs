@@ -150,9 +150,9 @@ pub(crate) async fn save_selection(
 }
 
 #[derive(Default)]
-struct Update {
+struct Update<'a> {
     harness: Option<HarnessArg>,
-    model: Option<(host::Route, ModelSelection)>,
+    model: Option<&'a str>,
     thinking: Option<Thinking>,
     tier: Option<ServiceTier>,
 }
@@ -198,7 +198,7 @@ fn edit(
     let mut update = Update::default();
     match (first.as_str(), rest) {
         ("harness", [value]) => update.harness = Some(harness(value)?),
-        ("model", [value]) => update.model = Some(model(value, clients)?),
+        ("model", [value]) => update.model = Some(value),
         ("thinking", [value]) => update.thinking = Some(host::parse_thinking(value)?),
         ("tier", [value]) => update.tier = Some(tier(value)?),
         (key @ ("harness" | "model" | "thinking" | "tier"), _) => {
@@ -206,7 +206,7 @@ fn edit(
         }
         _ => {
             for word in &words {
-                classify(&mut update, word, clients)?;
+                classify(&mut update, word)?;
             }
         }
     }
@@ -224,17 +224,7 @@ fn tier(value: &str) -> Result<ServiceTier> {
         .map_err(|_| format!("unknown service tier {value:?}; expected one of {TIER_NAMES}").into())
 }
 
-fn model(value: &str, clients: &ModelClients) -> Result<(host::Route, ModelSelection)> {
-    if value.to_ascii_lowercase().starts_with("gemini-") {
-        return Ok((
-            host::Route::Native,
-            nanocode::antigravity::AntigravityHarness::selection(value),
-        ));
-    }
-    clients.resolve(value)
-}
-
-fn classify(update: &mut Update, word: &str, clients: &ModelClients) -> Result<()> {
+fn classify<'a>(update: &mut Update<'a>, word: &'a str) -> Result<()> {
     fn once<T>(slot: &mut Option<T>, value: T, kind: &str, word: &str) -> Result<()> {
         if slot.is_some() {
             return Err(format!("{word:?} is a second {kind}; give one").into());
@@ -251,42 +241,20 @@ fn classify(update: &mut Update, word: &str, clients: &ModelClients) -> Result<(
     if let Ok(value) = tier(word) {
         return once(&mut update.tier, value, "service tier", word);
     }
-    match model(word, clients) {
-        Ok(value) => once(&mut update.model, value, "model", word),
-        Err(error) => {
-            let thinking = Thinking::ALL.map(Thinking::as_str).join(", ");
-            Err(format!(
-                "{word:?} is not a harness (codex, claude, antigravity, or openai, chatgpt, anthropic, google, gemini), a thinking level ({thinking}), a service tier ({TIER_NAMES}) or a model: {error}"
-            )
-            .into())
-        }
-    }
+    once(&mut update.model, word, "model", word)
 }
 
 fn merge(
-    update: Update,
+    update: Update<'_>,
     current: &Defaults,
     clients: &ModelClients,
 ) -> Result<(Defaults, Vec<String>)> {
     let mut next = current.clone();
-    let chosen = match (update.model, update.harness) {
-        (Some((route, model)), Some(harness))
-            if host::follows_harness(route, &model, &family(harness)) =>
-        {
-            Some((route, host::on_harness(&model, &family(harness))))
-        }
-        (model, _) => model,
-    };
+    let chosen = update
+        .model
+        .map(|id| clients.select_model(update.harness, Some(id)))
+        .transpose()?;
     match (chosen, update.harness) {
-        (Some((route, model)), Some(harness)) if family(harness) != model.family() => {
-            return Err(format!(
-                "model {} does not belong to the {} harness but to {}; 'nc models' lists each harness's models",
-                route.label(&model),
-                harness.as_str(),
-                harness_of(&model.family()).as_str(),
-            )
-            .into());
-        }
         (Some((route, model)), _) => {
             next.model = Some(route.label(&model));
             next.harness = Some(harness_of(&model.family()).as_str().to_owned());
@@ -295,7 +263,11 @@ fn merge(
             let keeps = current
                 .model
                 .as_deref()
-                .and_then(|saved| model(saved, clients).ok())
+                .and_then(|saved| {
+                    clients
+                        .select_model(current.harness().ok()?, Some(saved))
+                        .ok()
+                })
                 .is_some_and(|(_, model)| model.family() == family(harness));
             if !keeps {
                 next.model = None;
@@ -379,31 +351,15 @@ fn effective_model(
     clients: &ModelClients,
 ) -> Result<(Source, ModelSelection)> {
     if let Some(saved) = &defaults.model {
-        let (route, resolved) = model(saved, clients)?;
-        let resolved = match defaults.harness()? {
-            Some(harness) if host::follows_harness(route, &resolved, &family(harness)) => {
-                host::on_harness(&resolved, &family(harness))
-            }
-            _ => resolved,
-        };
+        let (_, resolved) = clients.select_model(defaults.harness()?, Some(saved))?;
         return Ok((Source::Saved, resolved));
     }
-    let (source, model) = match defaults.harness()? {
-        Some(HarnessArg::Antigravity) => (
-            Source::Harness,
-            nanocode::antigravity::AntigravityHarness::selection(
-                nanocode::antigravity::DEFAULT_MODEL,
-            ),
-        ),
-        Some(HarnessArg::Pi) => (
-            Source::Harness,
-            nanocode::pi::PiHarness::selection(nanocode::pi::DEFAULT_MODEL),
-        ),
-        Some(harness) => (
-            Source::Harness,
-            clients.default_model(Some(&family(harness)))?,
-        ),
-        None => (Source::BuiltIn, clients.default_model(None)?),
+    let harness = defaults.harness()?;
+    let (_, model) = clients.select_model(harness, None)?;
+    let source = if harness.is_some() {
+        Source::Harness
+    } else {
+        Source::BuiltIn
     };
     let source = if model.family() == nanocode::HarnessFamily::Codex
         && !clients.has_native_openai()

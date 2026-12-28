@@ -132,6 +132,10 @@ pub trait AcpBackend: Send + Sync + 'static {
         value: &'a ConfigOptionValue,
     ) -> HostFuture<'a, Result<Vec<ConfigOption>, RpcError>>;
 
+    fn check_prompt(&self, _state: &Self::SessionState) -> Result<(), RpcError> {
+        Ok(())
+    }
+
     fn close_session<'a>(
         &'a self,
         session: ActiveSession<Self::SessionState>,
@@ -598,6 +602,7 @@ impl<B: AcpBackend> AcpServer<B> {
                 "session already has an active prompt turn",
             ));
         }
+        self.backend.check_prompt(&session.active.state)?;
         let turn = session
             .active
             .agent
